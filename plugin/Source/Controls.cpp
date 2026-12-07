@@ -33,8 +33,9 @@ namespace
 juce::Font VtStyle::font (float size, bool medium, float spacing)
 {
     // Fonts are made once and kept (the panel asks for the same few sizes many times each frame; message thread only).
+    // The list is never destroyed: destroying fonts while the host quits, after JUCE's own font store has gone, crashes.
     struct Entry { float size, spacing; bool medium; juce::Font font; };
-    static std::vector<Entry> cache;
+    static auto& cache = *new std::vector<Entry>();
     for (const auto& e : cache)
         if (juce::exactlyEqual (e.size, size) && juce::exactlyEqual (e.spacing, spacing) && e.medium == medium) return e.font;
     cache.push_back ({ size, spacing, medium, make (medium ? faces().medium : faces().regular, size, spacing) });
