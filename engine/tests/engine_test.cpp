@@ -505,6 +505,105 @@ static void testTransport()
     CHECK (c.eng.isSounding (8, 64) && ! c.eng.isSounding (2, 64), "a new MIDI channel: off on the old, on on the new");
 }
 
+// A 1-bar cycle at 120 BPM, a whole-bar C3 sent again on every pass, the cycle going round inside a block. The note
+// must sound from the cycle's start (or its own early sample) to its note-off on every pass, at the same samples for
+// every block size.
+static void testCycle()
+{
+    const long long bar = 96000;                       // 4 quarter notes at 120 BPM, 48 kHz
+    struct Case { const char* name; long long onAt, offAt; };          // positions in the bar; negative = before its end
+    const Case cases[] = {
+        { "note-off one sample before the end",       0,    bar - 1 },
+        { "note-off at the end itself",               0,    0 },
+        { "note-on one sample before the cycle turns", -1,  bar - 10 },
+        { "note-on 2 ms before the cycle turns",      -96,  bar - 200 },
+    };
+    const int sizes[] = { 1, 64, 441, 512, 1000, 4096 };
+    const long long starts[] = { 0, 12345 };           // where in the bar Play is pressed
+    const int passes = 6;
+    for (const auto& cs : cases)
+        for (long long start : starts)
+            for (int size : sizes)
+            {
+                Rig r;
+                r.tr.playing = true; r.tr.havePpq = true; r.tr.bpm = 120.0;
+                r.tr.looping = true; r.tr.loopStart = 16.0; r.tr.loopEnd = 20.0;
+                const long long onPos = (cs.onAt + bar) % bar, offPos = cs.offAt % bar, total = passes * bar;
+                while (r.now < total)
+                {
+                    std::vector<InEvent> ev;
+                    for (int i = 0; i < size; ++i)
+                    {
+                        const long long g = r.now + i, pos = (start + g) % bar;
+                        if (pos == offPos && g > 0) ev.push_back (off (1, 60, i));
+                        if (pos == onPos) ev.push_back (on (1, 60, 100, i));
+                    }
+                    r.tr.ppq = 16.0 + 4.0 * (double) ((start + r.now) % bar) / (double) bar;   // as Logic reports it
+                    r.block (ev, size);
+                }
+                // what should have come out of channel 1: (sample, 1 = note-on, 0 = note-off)
+                std::vector<std::pair<long long, int>> want, got;
+                bool sounding = false;
+                for (long long g = 0; g < total; ++g)
+                {
+                    const long long pos = (start + g) % bar;
+                    if (pos == offPos && sounding) { want.push_back ({ g, 0 }); sounding = false; }
+                    if (pos == onPos) { want.push_back ({ g, 1 }); sounding = true; }
+                }
+                for (auto& m : r.all)
+                    if (! m.passed && (m.status & 15) == 0 && m.at < total) got.push_back ({ m.at, (m.status & 0xF0) == 0x90 ? 1 : 0 });
+                CHECK (want.size() >= 2 * (passes - 2), "%s: enough passes (%d)", cs.name, (int) want.size() / 2);
+                CHECK (got == want, "cycle, %s, start %lld, block %d: %d messages, expected %d (first at %lld)", cs.name, start,
+                       size, (int) got.size(), (int) want.size(), got.empty() ? -1LL : got[0].first);
+                Instrument inst; inst.feed (r.all);
+                r.tr.playing = false;
+                inst.feed (r.block ({}));
+                CHECK (inst.sounding() == 0 && inst.strayOffs == 0, "cycle, %s, block %d: stop leaves nothing", cs.name, size);
+            }
+    // A host that reports the new position as the cycle's start itself, not the start plus what is over.
+    {
+        Rig r; r.tr.playing = true; r.tr.havePpq = true; r.tr.looping = true; r.tr.loopStart = 0.0; r.tr.loopEnd = 4.0;
+        r.tr.ppq = 4.0 - 1000.0 / 24000.0;
+        r.block ({ on (1, 60, 100, 1000) }, 4096);
+        r.tr.ppq = 0.0;
+        r.block ({}, 4096);
+        CHECK (r.eng.soundingCount() == 4, "the cycle's start reported after a turn is no jump (%d)", r.eng.soundingCount());
+        r.tr.ppq = 64.0;
+        r.block ({}, 4096);
+        CHECK (r.eng.soundingCount() == 0, "a real jump after that still ends everything");
+    }
+    // Random cycles, tempos, block sizes, keys and bypasses: nothing left sounding, no stray note-offs.
+    std::mt19937 rng (21);
+    Rig r; r.tr.playing = true; r.tr.havePpq = true;
+    Instrument inst;                                   // the plugin's own notes (keys passed on in bypass not counted)
+    auto feedMade = [&inst] (const std::vector<Msg>& v) { std::vector<Msg> made; for (auto& m : v) if (! m.passed) made.push_back (m); inst.feed (made); };
+    std::vector<int> held;
+    double song = 0.0;
+    for (int b = 0; b < 200000; ++b)
+    {
+        if (rng() % 200 == 0) { r.tr.looping = rng() % 4 != 0; r.tr.loopStart = (double) (rng() % 8); r.tr.loopEnd = r.tr.loopStart + 0.02 + (double) (rng() % 400) / 100.0; }
+        if (rng() % 100 == 0) r.tr.bpm = 40.0 + (double) (rng() % 200);
+        const int n = (int) (rng() % 5 == 0 ? rng() % 8 : rng() % 1024);
+        std::vector<InEvent> ev;
+        if (n > 0 && rng() % 3 == 0)
+        {
+            const int at = (int) (rng() % (unsigned) n), key = 48 + (int) (rng() % 24);
+            if (rng() % 2) { ev.push_back (on (1, key, 100, at)); held.push_back (key); }
+            else if (! held.empty()) { ev.push_back (off (1, held.back(), at)); held.pop_back(); }
+        }
+        r.tr.ppq = song;
+        feedMade (r.block (ev, n, rng() % 500 == 0));
+        const double next = song + (double) n / r.sr * r.tr.bpm / 60.0;
+        song = (r.tr.looping && song < r.tr.loopEnd && next >= r.tr.loopEnd) ? r.tr.loopStart + (next - r.tr.loopEnd) : next;
+        r.all.clear();
+    }
+    r.tr.playing = false;
+    feedMade (r.block ({}));
+    CHECK (inst.sounding() == 0 && r.eng.soundingCount() == 0 && inst.strayOffs == 0,
+           "cycle fuzz: %d left sounding, %d stray note-offs", inst.sounding(), inst.strayOffs);
+    std::printf ("cycle: 1-bar cycle at 6 block sizes sample for sample, and 200000 random blocks with the cycle on\n");
+}
+
 static void testSharedNotes()
 {
     Rig r;
@@ -760,6 +859,7 @@ int main()
     testCcInput();
     testPassThrough();
     testTransport();
+    testCycle();
     testSharedNotes();
     testLimiter();
     testBlockSizesAndRates();

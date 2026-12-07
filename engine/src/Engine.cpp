@@ -73,7 +73,7 @@ void Engine::prepare (double sampleRate)
     harmonyCc_ = transposeCc_ = CcIn();
     nHarm_ = nTrsp_ = 0;
     now_ = 0;
-    playing_ = wasPlaying_ = wasBypassed_ = pendingReset_ = haveExpected_ = false;
+    playing_ = wasPlaying_ = wasBypassed_ = pendingReset_ = haveExpected_ = justWrapped_ = turnDone_ = false;
     view_ = View();
 }
 
@@ -318,14 +318,52 @@ void Engine::process (const Settings& s, const Transport& tr, const InEvent* ev,
     settings_ = s;
 
     // Transport: stop and jumps (the cycle too) end everything.
+    const bool timed = tr.playing && tr.havePpq && tr.bpm > 0.0;
+    const bool cycling = timed && tr.looping && tr.loopEnd - tr.loopStart > 0.01;
+    const double perSample = tr.bpm / 60.0 / sampleRate_;          // quarter notes
     bool jumped = false;
     if (tr.playing && wasPlaying_ && tr.havePpq && haveExpected_ && std::fabs (tr.ppq - expectedPpq_) > 0.02) jumped = true;
+    // Landing at the cycle's start is no jump if that turn has already been dealt with.
+    if (jumped && cycling && (justWrapped_ || turnDone_) && tr.ppq >= tr.loopStart - 0.001
+        && tr.ppq <= (turnDone_ ? tr.loopStart : expectedPpq_) + 0.02)
+        jumped = false;
+
+    // Where the cycle goes round, if it does in this block (turnAt: where everything ends for it, -1 = not here).
+    int turnAt = -1;
+    bool wrapped = false;
+    if (cycling && tr.ppq < tr.loopEnd - 1.0e-9)
+    {
+        const double x = (tr.loopEnd - tr.ppq) / perSample;        // samples to the cycle's end
+        const int64_t turn = x < 1.0e12 ? (x > 0.0 ? (int64_t) std::ceil (x - 1.0e-4) : 0) : (int64_t) 1000000000000;
+        wrapped = turn < numSamples;
+        if (! (turnDone_ && turn <= limit_))
+        {
+            turnDone_ = false;
+            for (int i = 0; i < n; ++i)                            // a note-on in the last 2 ms belongs to the new pass
+            {
+                const int at = clampi (ev[i].offset, 0, last);
+                if (ev[i].isShort && (ev[i].status & 0xF0) == 0x90 && ev[i].d2 > 0 && at >= turn - limit_ && at < turn)
+                {
+                    turnAt = at;
+                    turnDone_ = true;
+                    break;
+                }
+            }
+            if (turnAt < 0 && wrapped) turnAt = (int) turn;
+        }
+        if (wrapped) turnDone_ = false;
+    }
+    else turnDone_ = false;
+
     const bool stopped = wasPlaying_ && ! tr.playing;
     playing_ = tr.playing;
     wasPlaying_ = tr.playing;
-    if (tr.playing && tr.havePpq && tr.bpm > 0.0)
+    justWrapped_ = wrapped;
+    if (timed)
     {
-        expectedPpq_ = tr.ppq + (double) numSamples / sampleRate_ * tr.bpm / 60.0;
+        expectedPpq_ = tr.ppq + (double) numSamples * perSample;
+        if (wrapped)                                               // the next block starts at the start plus what is over
+            expectedPpq_ = tr.loopStart + std::fmod (std::fmax (0.0, expectedPpq_ - tr.loopEnd), tr.loopEnd - tr.loopStart);
         haveExpected_ = true;
     }
     else haveExpected_ = false;
@@ -334,6 +372,7 @@ void Engine::process (const Settings& s, const Transport& tr, const InEvent* ev,
     {
         if (! wasBypassed_) { allOff (0, out); resetInputs(); }
         wasBypassed_ = true;
+        turnDone_ = false;
         for (int i = 0; i < n; ++i)
         {
             const auto& e = ev[i];
@@ -350,11 +389,12 @@ void Engine::process (const Settings& s, const Transport& tr, const InEvent* ev,
     }
     wasBypassed_ = false;
 
-    if (pendingReset_ || stopped || jumped)
+    if (pendingReset_ || stopped || jumped || turnAt == 0)
     {
         pendingReset_ = false;
         allOff (0, out);
         resetInputs();
+        if (turnAt == 0) turnAt = -1;
     }
 
     evaluate (0, out);
@@ -370,8 +410,15 @@ void Engine::process (const Settings& s, const Transport& tr, const InEvent* ev,
                 const int wt = w <= done ? done + 1 : (int) (w > (1 << 29) ? (1 << 29) : w);
                 if (wt <= last && wt < nextWake) nextWake = wt;
             }
-        const int t = nextEv < nextWake ? nextEv : nextWake;
+        int t = nextEv < nextWake ? nextEv : nextWake;
+        if (turnAt >= 0 && turnAt <= t) t = turnAt;
         if (t == 1 << 30) break;
+        if (t == turnAt)                          // the cycle goes round: before the new pass's events
+        {
+            allOff (t, out);
+            resetInputs();
+            turnAt = -1;
+        }
         while (i < n && clampi (ev[i].offset, 0, last) == t) { handle (ev[i], i, t, out); ++i; }
         evaluate (t, out);
         done = t;

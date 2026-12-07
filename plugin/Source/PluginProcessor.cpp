@@ -109,6 +109,12 @@ void VatesAudioProcessor::process (juce::MidiBuffer& midi, int numSamples, bool 
             tr.playing = pos->getIsPlaying();
             if (auto p = pos->getPpqPosition()) { tr.havePpq = true; tr.ppq = *p; }
             if (auto b = pos->getBpm()) tr.bpm = *b;
+            if (auto l = pos->getLoopPoints())
+            {
+                tr.looping = pos->getIsLooping();
+                tr.loopStart = l->ppqStart;
+                tr.loopEnd = l->ppqEnd;
+            }
         }
 
     events.clear();

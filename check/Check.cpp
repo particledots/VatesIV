@@ -64,12 +64,15 @@ static juce::RangedAudioParameter* P (Proc& proc, const char* id) { return dynam
 struct FakePlayHead final : juce::AudioPlayHead
 {
     bool playing = false; double ppq = 0.0, bpm = 120.0;
+    bool looping = false; double loopStart = 0.0, loopEnd = 0.0;
     juce::Optional<PositionInfo> getPosition() const override
     {
         PositionInfo info;
         info.setIsPlaying (playing);
         info.setPpqPosition (ppq);
         info.setBpm (bpm);
+        info.setIsLooping (looping);
+        if (looping) info.setLoopPoints (LoopPoints { loopStart, loopEnd });
         return info;
     }
 };
@@ -312,6 +315,20 @@ static void testTransportAndChanges()
         inst.feed (run (proc, one (juce::MidiMessage::noteOn (1, 62, (juce::uint8) 100)), 256, false, &ph));
         ph.ppq = 0.0; inst.feed (run (proc, {}, 256, false, &ph));
         CHECK (inst.sounding() == 0, "cycle back to the start: silent");
+    }
+    {   // the cycle goes round inside a block: the old pass's notes end there, the new pass's note carries on
+        Proc proc; FakePlayHead ph; Instrument inst; start (proc, ph, inst);
+        ph.looping = true; ph.loopStart = 0.0; ph.loopEnd = ph.ppq + 100.0 / 24000.0;   // 100 samples ahead
+        const auto o = run (proc, one (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100), 100), 512, false, &ph);
+        inst.feed (o);
+        int offs = 0, ons = 0;
+        for (auto& e : o) { if (e.pos != 100) continue; if (e.m.isNoteOff()) ++offs; if (e.m.isNoteOn()) ++ons; }
+        CHECK (offs == 4 && ons == 4, "cycle inside a block: 4 ends and 4 new notes at the turn (%d, %d)", offs, ons);
+        ph.ppq = 412.0 / 24000.0;
+        inst.feed (run (proc, {}, 512, false, &ph));
+        CHECK (inst.sounding() == 4, "and the next block does not end them (%d)", inst.sounding());
+        ph.playing = false; inst.feed (run (proc, {}, 256, false, &ph));
+        CHECK (inst.sounding() == 0 && inst.stray == 0, "stop in the cycle: silent");
     }
     {   // tempo changes are not jumps
         Proc proc; FakePlayHead ph; Instrument inst; start (proc, ph, inst);

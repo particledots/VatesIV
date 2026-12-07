@@ -19,6 +19,8 @@
 //     held; C3-C5 (60-84) transpose while held, C4 = 0. Harmony CC / Transpose CC (any MIDI channel) replace the knobs.
 //   - Stop, a jump of the playhead (also the cycle), bypass, Logic resetting the plugin and All Notes Off / All Sound
 //     Off end every note at once and forget held keys, gates and holds.
+//   - A cycle that goes round inside a block does that at the sample where it goes round, before the new pass's events.
+//     A note-on in the last 2 ms before the cycle's end is already the new pass's first (rounding).
 //   - Note-offs always come from what was sent. Two channels on the same MIDI channel and pitch share one counted note.
 //   - Messages the plugin does not use pass on unchanged, in order (notes on channels no input listens to, other CCs,
 //     pitch bend, pressure, program changes, system messages). A note that went past keeps passing until released.
@@ -45,6 +47,8 @@ namespace vates
         bool   havePpq = false;
         double ppq = 0.0;
         double bpm = 120.0;
+        bool   looping = false;                   // Logic's cycle is on
+        double loopStart = 0.0, loopEnd = 0.0;    // in quarter notes
     };
 
     // One incoming MIDI message. Messages that are not 1-3 byte channel messages are given with isShort = false and
@@ -135,6 +139,8 @@ namespace vates
         int64_t  now_ = 0;
         bool     playing_ = false, wasPlaying_ = false, wasBypassed_ = false, pendingReset_ = false;
         bool     haveExpected_ = false; double expectedPpq_ = 0.0;
+        bool     justWrapped_ = false;    // the cycle went round inside the last block
+        bool     turnDone_ = false;       // the coming turn of the cycle is already dealt with (an early note-on)
 
         bool listens (int k, int midiCh) const;
         bool listenedByAny (int midiCh) const;
