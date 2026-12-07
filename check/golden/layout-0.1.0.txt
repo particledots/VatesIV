@@ -1,0 +1,11 @@
+0 harmony v1 | Harmony | range 1.0000..8.0000 step 1.0000 | default 1.0000 | automatable yes
+1 transpose v1 | Transpose | range -24.0000..24.0000 step 1.0000 | default 0.0000 | automatable yes
+2 on1 v1 | Channel 1 On | range 0.0000..1.0000 step 1.0000 | default 1.0000 | automatable yes | switch
+3 on2 v1 | Channel 2 On | range 0.0000..1.0000 step 1.0000 | default 1.0000 | automatable yes | switch
+4 on3 v1 | Channel 3 On | range 0.0000..1.0000 step 1.0000 | default 1.0000 | automatable yes | switch
+5 on4 v1 | Channel 4 On | range 0.0000..1.0000 step 1.0000 | default 1.0000 | automatable yes | switch
+6 slot v1 | Slot | range 1.0000..10.0000 step 1.0000 | default 1.0000 | automatable yes
+7 clock1 v1 | Channel 1 Arp Clock | range 0.0000..10.0000 step 1.0000 | default 0.0000 | automatable yes | choices In notes;1/1;1/2;1/4;1/4T;1/8;1/8T;1/16;1/16T;1/32;1/32T
+8 clock2 v1 | Channel 2 Arp Clock | range 0.0000..10.0000 step 1.0000 | default 0.0000 | automatable yes | choices In notes;1/1;1/2;1/4;1/4T;1/8;1/8T;1/16;1/16T;1/32;1/32T
+9 clock3 v1 | Channel 3 Arp Clock | range 0.0000..10.0000 step 1.0000 | default 0.0000 | automatable yes | choices In notes;1/1;1/2;1/4;1/4T;1/8;1/8T;1/16;1/16T;1/32;1/32T
+10 clock4 v1 | Channel 4 Arp Clock | range 0.0000..10.0000 step 1.0000 | default 0.0000 | automatable yes | choices In notes;1/1;1/2;1/4;1/4T;1/8;1/8T;1/16;1/16T;1/32;1/32T
