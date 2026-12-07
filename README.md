@@ -5,7 +5,7 @@ Shakmat Bard Quartet and its Bard Quartet Expand. It is not a copy, contains no 
 affiliated with Shakmat. No Shakmat source code is published; the manuals and the Expand's MIDI implementation guide were
 used only to understand what the controls do. By particledots.
 
-Status: **milestone 1 of 2 (version 0.1.0) is built; not yet tested in Logic.**
+Status: **milestone 1 of 2 (version 0.1.0) is finished: tested in Logic on both Macs and working.**
 
 ## Using it
 
@@ -92,6 +92,8 @@ too (spread over the whole range).
 - **Stop**, a **jump** of the playhead (also each pass of the **cycle**), **bypass**, Logic **resetting** the plugin (also
   for a new sample rate) and **All Notes Off / All Sound Off** end every note at once and forget held keys, gates and
   holds. A key's later release then sends nothing. Keys played while Logic is stopped still play.
+- A cycle that goes round inside an audio block ends the old notes at that exact sample, before the new pass's notes. A
+  note-on in the last 2 ms before the cycle's end counts as the new pass's first.
 - Changing a scale, octave, root, transpose, gate, MIDI channel, input or the harmony while a note sounds moves or ends
   that note at once; nothing is left behind.
 - Messages the plugin does not use pass on unchanged and in order: notes on channels no input listens to, other
@@ -123,6 +125,18 @@ octave, trigger, gate (off, hold, reset), transpose mode, group, arpeggiator mod
 channel arpeggiator on, interaction, MIDI mode; per slot groups share and hold; the 10 slots and the current slot; per
 channel input, listen channel, CC number and output channel; control channel, CC range, Harmony CC, Transpose CC, Bend
 Range, Arp Seed, CC velocity.
+
+## Test results
+
+Milestone 1 (0.1.0), tested by Bryn on 2026-12-07 on the M4 Mac mini (Logic Pro 11.2.2) and the Intel Mac (Logic Pro
+10.7.8):
+
+- First build (commit `bfbffa9`): test steps 1 to 5 and 7 to 9 worked on both Macs, including Ogdoad CC 20 driving
+  channel 1 up and down C major. Step 6 failed: in a 1-bar cycle a whole-bar C3 note was cut short on most passes. Stop
+  and bypass left nothing ringing.
+- Fix (commit `c955b7d`): the cycle going round inside an audio block is now handled at that sample. Retest (the 1-bar
+  cycle, and the four-note chord from a held C3): **works**.
+- Alchemy in Logic 11 has MIDI Mono Mode (needed for milestone 2's microtuning on one instrument).
 
 ## Milestone 2 (planned, 0.2.0)
 
@@ -183,13 +197,14 @@ button-combination menus and blink codes (the panel shows everything).
   default table's eight harmonies against a list typed in from theory; sending only on change; legato order; track &
   hold and sample & hold; gates per channel; transpose and harmony keys and CCs; CC inputs (14-bit, 7-bit, range,
   stopped); pass-through and order; stop, jump, cycle, tempo changes, reset, All Notes Off, bypass; shared notes; the
-  2 ms rule (also across blocks); block sizes 1 to 8,192 give the same notes at the same samples; 44.1, 48, 88.2 and
+  2 ms rule (also across blocks); a 1-bar cycle with a whole-bar note at block sizes 1 to 4,096, the same sample for
+  sample, and 200,000 random blocks with the cycle on; block sizes 1 to 8,192 give the same notes at the same samples; 44.1, 48, 88.2 and
   96 kHz give the same notes at the same times; every made note-on matched by one note-off; three stuck-note fuzzes of
   300,000 blocks each.
 - **Plugin-layer check** (`VatesCheck`): the golden control list and saved project of 0.1.0 (every control and setting
   restored, plays and ends silent, save and reopen); MIDI-effect flags; the first-load chord, sample position and
   velocity; pass-through and order (pitch bend, system exclusive, controllers); 0- and 1-sample blocks; every control
-  through every value with and without held keys; stop, relocate, cycle, tempo changes, bypass, reset, releaseResources,
+  through every value with and without held keys; stop, relocate, cycle (also going round inside a block), tempo changes, bypass, reset, releaseResources,
   prepareToPlay, a new sample rate, All Notes Off, changing scale, octave, MIDI channel and harmony while a note sounds,
   an empty scale, removing the plugin while notes sound; four stuck-note fuzzes through the plugin (block sizes 0 to
   8,192, 44.1 to 96 kHz, with bypass) with MIDI traffic within 8 note messages per input event or change; the time per

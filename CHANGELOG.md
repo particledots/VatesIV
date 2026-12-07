@@ -1,6 +1,11 @@
 # Changelog
 
-## 0.1.0 — milestone 1 (built 2026-12-07; not yet tested in Logic)
+## 0.1.0 — milestone 1 (finished 2026-12-07)
+
+- Logic test result (Bryn, M4 Mac mini with Logic 11.2.2 and Intel Mac with Logic 10.7.8): first build, steps 1 to 5 and
+  7 to 9 worked, including Ogdoad CC 20 driving channel 1; step 6 (1-bar cycle) cut a whole-bar note short on most
+  passes. After the fix below, the retest: "works".
+- Fixed: a cycle going round inside an audio block ended the new pass's note a block later. Now handled at that sample.
 
 - First build. AU MIDI effect (`aumi`, plugin code `Vat4`, manufacturer `Pdot`), universal binary, macOS 11 or newer.
 - Four quantizer channels, each with its own 12-note scale at each of 8 harmonies; Harmony knob, keys and CC.
