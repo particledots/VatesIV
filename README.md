@@ -5,8 +5,8 @@ Shakmat Bard Quartet and its Bard Quartet Expand. It is not a copy, contains no 
 affiliated with Shakmat. No Shakmat source code is published; the manuals and the Expand's MIDI implementation guide were
 used only to understand what the controls do. By particledots.
 
-Status: **milestone 2 of 2: version 0.2.1 is built; waiting for the microtuning retest on the Intel Mac.**
-Milestone 1 (0.1.0) is finished: tested in Logic on both Macs and working.
+Status: **finished (version 0.2.1).** Both milestones are tested in Logic and working: milestone 1 on both Macs,
+milestone 2 on the Intel Mac.
 
 ## Using it
 
@@ -106,9 +106,9 @@ bend is sent while nothing is tuned.
 
 **Bend Range in Vates IV must equal the pitch bend range the instrument is using.** Logic's instruments have two:
 
-- **MIDI Mono Mode on** uses **Mono Mode Pitch Range** (extended parameters: the small triangle at the bottom left of the
+- **MIDI Mono Mode on** uses **Mono Mode Bend Range** (extended parameters: the small triangle at the bottom left of the
   instrument). Set it to 48 and leave Vates IV at 48.
-- **MIDI Mono Mode off** uses the instrument's ordinary pitch bend range (Retro Synth: **PB Range**, under its Settings
+- **MIDI Mono Mode off** uses the instrument's ordinary pitch bend range (Retro Synth: **Bend**, under its Settings
   label), not the Mono Mode one. Set both that and Vates IV's Bend Range to the same number, for example 2. If they
   differ the tuning comes out the wrong size: 48 in Vates IV against 2 in the instrument turns 50 cents into about 2.
 
@@ -246,6 +246,15 @@ Milestone 1 (0.1.0), tested by Bryn on 2026-12-07 on the M4 Mac mini (Logic Pro 
 - Fix (commit `c955b7d`): the cycle going round inside an audio block is now handled at that sample. Retest (the 1-bar
   cycle, and the four-note chord from a held C3): **works**.
 - Alchemy in Logic 11 has MIDI Mono Mode (needed for milestone 2's microtuning on one instrument).
+
+Milestone 2, tested by Bryn on 2026-12-07 on the Intel Mac (Logic Pro 10.7.8):
+
+- 0.2.0 (commit `3d244c8`): test steps 1, 2, 3, 5, 6 and 7 worked (arpeggiators, the same random notes on every pass of
+  the cycle, the shift register chord, loading a slot, no stuck notes). Step 4 (microtuning) failed on Retro Synth.
+- 0.2.1 (commit `2ceb145`), Retro Synth with MIDI Mono Mode *On (Common Base Channel 16)*: the tuning was clearly
+  audible with Vates IV at 12 and Retro Synth at 96 (unequal ranges, so 8 times the amount shown). Then with both at 48,
+  only channel 3 switched on and its E moved between 0 and +50 cents: **works**.
+- Why step 4 failed on 0.2.0 was not established.
 
 ## Limits
 
