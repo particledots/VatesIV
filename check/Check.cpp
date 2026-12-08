@@ -102,11 +102,14 @@ struct Instrument
 {
     int count[16][128] {};
     int stray = 0;
+    int bend[16] { 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192, 8192 };
+    bool centred() const { for (int b : bend) if (b != 8192) return false; return true; }
     void feed (const std::vector<Out>& v)
     {
         for (auto& o : v)
         {
             const auto& m = o.m;
+            if (m.isPitchWheel()) bend[m.getChannel() - 1] = m.getPitchWheelValue();
             if (m.isNoteOn()) ++count[m.getChannel() - 1][m.getNoteNumber()];
             else if (m.isNoteOff()) { auto& c = count[m.getChannel() - 1][m.getNoteNumber()]; if (c > 0) --c; else ++stray; }
             else if (m.isAllNotesOff() || m.isAllSoundOff()) for (auto& c : count[m.getChannel() - 1]) c = 0;
@@ -136,7 +139,7 @@ static juce::StringArray dumpLayout (Proc& proc)
     return lines;
 }
 
-static const char* const kVersions[] = { "0.1.0" };   // every version that shipped a golden list and state
+static const char* const kVersions[] = { "0.1.0", "0.2.0" };   // every version that shipped a golden list and state
 static int goldenIndex (juce::RangedAudioParameter* p, int i, const juce::String&)
 {
     const int n = steps (p), def = juce::roundToInt (p->convertFrom0to1 (p->getDefaultValue()) - p->getNormalisableRange().start);
@@ -144,7 +147,7 @@ static int goldenIndex (juce::RangedAudioParameter* p, int i, const juce::String
     if (v == def) v = (v + 1) % n;
     return v;
 }
-static void goldenSettings (vates::State& s)   // the stored settings in a golden project: away from the defaults
+static void goldenSettings (vates::State& s, const juce::String& version)   // a golden project's settings: away from the defaults
 {
     std::mt19937 rng (77);
     for (auto& ch : s.work.cell)
@@ -153,6 +156,16 @@ static void goldenSettings (vates::State& s)   // the stored settings in a golde
     s.work.share = 2; s.work.hold = 1;
     s.routing.source[1] = vates::kSrcCC; s.routing.cc[1] = 24; s.routing.listen[2] = 5; s.routing.out[3] = 11;
     s.routing.control = 15; s.routing.ccLow = 48; s.routing.ccHigh = 84; s.routing.harmonyCC = 3; s.routing.transposeCC = 9;
+    if (version == "0.1.0") return;
+    // from 0.2.0: arpeggiators, microtuning, interactions, MIDI modes, the slots
+    for (auto& ch : s.work.cell)
+        for (auto& c : ch) { c.arpMode = (uint8_t) (rng() % 5); c.arpSpread = (uint8_t) (1 + rng() % 4); c.gate = (uint8_t) (rng() % 3);
+                             for (auto& m : c.micro) m = (int8_t) ((int) (rng() % 101) - 50); }
+    s.work.arp[0] = s.work.arp[2] = true;
+    for (int k = 0; k < 4; ++k) s.work.midiMode[k] = vates::kMidiNotesQuantize;
+    for (int k = 1; k < 4; ++k) s.work.interaction[k] = vates::kInterShift;
+    s.slots[3] = s.work; s.slots[7].cell[2][5].scale = 0x123; s.current = 3;
+    s.routing.bendRange = 2; s.routing.seed = 17;
 }
 
 static void testControlList (const juce::File& goldenDir, bool writeGolden)
@@ -165,8 +178,9 @@ static void testControlList (const juce::File& goldenDir, bool writeGolden)
         goldenDir.getChildFile ("layout-" + current + ".txt").replaceWithText (now.joinIntoString ("\n") + "\n");
         auto params = allParams (proc);
         for (int i = 0; i < (int) params.size(); ++i) setIndex (params[(size_t) i], goldenIndex (params[(size_t) i], i, current));
-        proc.editState ([] (vates::State& s) { goldenSettings (s); });
+        proc.editState ([&] (vates::State& s) { goldenSettings (s, current); });
         proc.view.channel = 2; proc.view.editHarmony = 5; proc.view.follow = false; proc.view.allHarmonies = true; proc.view.zoom = 3;
+        proc.view.microNote = 7; proc.view.slotTarget = 4;
         juce::MemoryBlock mb;
         proc.getStateInformation (mb);
         goldenDir.getChildFile ("state-" + current + ".bin").replaceWithData (mb.getData(), mb.getSize());
@@ -197,10 +211,15 @@ static void testOldProjects (const juce::File& goldenDir)
         int same = 0;
         for (int i = 0; i < (int) params.size(); ++i) same += getIndex (params[(size_t) i]) == goldenIndex (params[(size_t) i], i, version) ? 1 : 0;
         CHECK (same == (int) params.size(), "%s project: %d of %d controls restored", version, same, (int) params.size());
-        vates::State expect = vates::defaultState(); goldenSettings (expect);
+        vates::State expect = vates::defaultState(); goldenSettings (expect, version);
         CHECK (vates::serialize (proc.getStateCopy()) == vates::serialize (expect), "%s project: every stored setting restored", version);
         CHECK (proc.view.channel == 2 && proc.view.editHarmony == 5 && ! proc.view.follow && proc.view.allHarmonies && proc.view.zoom == 3,
                "%s project: the panel's view restored", version);
+        if (juce::String (version) != "0.1.0")
+            CHECK (proc.view.microNote == 7 && proc.view.slotTarget == 4, "%s project: the microtuning note and slot target restored", version);
+        // loading a project never loads a slot, though the Slot control is restored
+        run (proc, {}, 64);
+        CHECK (vates::serialize (proc.getStateCopy()) == vates::serialize (expect), "%s project: playing it does not load slot %d over it", version, getIndex (P (proc, VtParams::slot)) + 1);
         // and it plays without stuck notes
         Instrument inst;
         inst.feed (run (proc, one (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100)), 512));
@@ -410,7 +429,7 @@ static void fuzz (unsigned seed, bool withBypass, double sr)
     auto params = allParams (proc);
     Instrument inst;
     std::vector<std::pair<int,int>> held;
-    long blocks = 0, events = 0, made = 0, budget = 0;
+    long blocks = 0, events = 0, made = 0, budget = 0, arpBudget = 0, bends = 0;
     for (int b = 0; b < 30000; ++b, ++blocks)
     {
         const int sizes[] = { 0, 1, 2, 17, 64, 128, 256, 441, 512, 1024, 4096, 8192 };
@@ -429,7 +448,7 @@ static void fuzz (unsigned seed, bool withBypass, double sr)
             else if (r < 16) { const int nt = 36 + (int) (rng() % 50); in.addEvent (juce::MidiMessage::noteOn (16, nt, (juce::uint8) 100), at); held.push_back ({ 16, nt }); }
             else if (r < 18) in.addEvent (juce::MidiMessage::controllerEvent (1 + (int) (rng() % 16), (int) (rng() % 64), (int) (rng() % 128)), at);
             else if (r < 19) in.addEvent (juce::MidiMessage::allNotesOff (1 + (int) (rng() % 16)), at);
-            else in.addEvent (juce::MidiMessage::pitchWheel (1 + (int) (rng() % 16), (int) (rng() % 16384)), at);
+            else in.addEvent (juce::MidiMessage::pitchWheel (1 + (int) (rng() % 16), 8192), at);   // passes; centre, so any bend left is ours
             ++events;
         }
         int changes = 1;
@@ -438,6 +457,24 @@ static void fuzz (unsigned seed, bool withBypass, double sr)
         else if (c == 1) ph.ppq = (double) (rng() % 64);
         else if (c == 2) ph.bpm = 40.0 + (double) (rng() % 200);
         else if (c == 3) proc.reset();
+        else if (c == 12) { ph.looping = ! ph.looping; ph.loopStart = (double) (rng() % 8); ph.loopEnd = ph.loopStart + 0.25 * (double) (1 + rng() % 16); }
+        else if (c < 16 && c > 12)
+        {
+            proc.editState ([&] (vates::State& s) {
+                const int k = (int) (rng() % 4), h = (int) (rng() % 8);
+                switch (rng() % 8)
+                {
+                    case 0: vates::edit::setArp (s.work, k, rng() % 2); break;
+                    case 1: vates::edit::setMidiMode (s.work, k, (int) (rng() % 4)); break;
+                    case 2: vates::edit::setInteraction (s.work, 1 + (int) (rng() % 3), (int) (rng() % 3)); break;
+                    case 3: vates::edit::setArpMode (s.work, k, h, (int) (rng() % 5), rng() % 2); vates::edit::setSpread (s.work, k, h, 1 + (int) (rng() % 4), false); break;
+                    case 4: vates::edit::setMicro (s.work, k, h, (int) (rng() % 12), (int) (rng() % 101) - 50, rng() % 2); break;
+                    case 5: s.routing.bendRange = (uint8_t) (rng() % 6); break;
+                    case 6: vates::edit::setGate (s.work, k, h, (int) (rng() % 3), rng() % 2); break;
+                    default: vates::edit::loadSlot (s, (int) (rng() % 10)); break;
+                }
+            });
+        }
         else if (c < 8) { auto* p = params[rng() % params.size()]; setIndex (p, (int) (rng() % (unsigned) steps (p))); }
         else if (c < 12)
         {
@@ -457,10 +494,14 @@ static void fuzz (unsigned seed, bool withBypass, double sr)
                 }
             });
         }
+        if (ph.playing && ph.looping && ph.ppq >= ph.loopEnd)   // the cycle goes round, as in Logic
+            ph.ppq = ph.loopStart + std::fmod (ph.ppq - ph.loopEnd, ph.loopEnd - ph.loopStart);
         const bool bypass = withBypass && rng() % 20 == 0;
         const auto o = run (proc, in, n, bypass, &ph, sr);
-        for (auto& x : o) made += x.m.isNoteOnOrOff() ? 1 : 0;
+        for (auto& x : o) { made += x.m.isNoteOnOrOff() ? 1 : 0; bends += x.m.isPitchWheel() ? 1 : 0; }
         budget += 8L * (ne + changes) + 8;
+        // arpeggiators on Logic's tempo step without input: 4 channels x (off + on) per step, the fastest clock 1/32T
+        arpBudget += 8L * ((long) std::ceil ((double) n / sr * ph.bpm / 60.0 * 12.0) + 1);
         inst.feed (o);
     }
     releaseAll (proc, inst, held);
@@ -473,9 +514,11 @@ static void fuzz (unsigned seed, bool withBypass, double sr)
         for (int c = 0; c < 16; ++c) for (int q = 0; q < 128; ++q) if (inst.count[c][q] > 0) std::printf ("  left sounding: channel %d note %d\n", c + 1, q);
         return;
     }
-    CHECK (made <= budget, "fuzz %u: MIDI traffic within 8 notes messages per input event or change (%ld of %ld)", seed, made, budget);
-    std::printf ("plugin stuck-note fuzz (seed %u, %.1f kHz%s): %ld blocks of 0 to 8192 samples, %ld events, %ld note messages made, nothing left sounding\n",
-                 seed, sr / 1000.0, withBypass ? ", with bypass" : "", blocks, events, made);
+    CHECK (inst.centred(), "fuzz %u: every pitch bend back in the centre at the end", seed);
+    CHECK (made <= budget + arpBudget, "fuzz %u: MIDI traffic within 8 note messages per input event or change, plus 2 per channel per arpeggiator step (%ld of %ld)", seed, made, budget + arpBudget);
+    CHECK (bends <= budget, "fuzz %u: pitch bends within 8 per input event or change (%ld of %ld)", seed, bends, budget);
+    std::printf ("plugin stuck-note fuzz (seed %u, %.1f kHz%s): %ld blocks of 0 to 8192 samples, %ld events, %ld note messages and %ld pitch bends made, nothing left sounding\n",
+                 seed, sr / 1000.0, withBypass ? ", with bypass" : "", blocks, events, made, bends);
 }
 
 static void testTime()
@@ -494,6 +537,92 @@ static void testTime()
     const double us = std::chrono::duration<double, std::micro> (std::chrono::steady_clock::now() - t0).count() / blocks;
     std::printf ("time per 512-sample block with 8 incoming notes: %.1f microseconds (a block lasts %.0f)\n", us, 512.0 / 48.0 * 1000.0);
     CHECK (us < 200.0, "a busy block takes %.1f microseconds (limit 200, under 2 %% of the block)", us);
+
+    // the busiest milestone 2 case: four arpeggiators at 1/32T, random, 4 octaves, microtuning, Logic playing
+    Proc p2; FakePlayHead ph; ph.playing = true; ph.bpm = 300.0; p2.setPlayHead (&ph); prepare (p2);
+    p2.editState ([] (vates::State& s) {
+        for (int k = 0; k < 4; ++k) { s.work.arp[k] = true; for (auto& c : s.work.cell[k]) { c.arpMode = vates::kArpRandom; c.arpSpread = 4; c.scale = 0xFFF; for (auto& m : c.micro) m = 33; } }
+    });
+    for (auto* id : VtParams::clockIds) setIndex (P (p2, id), vates::kNumClocks - 1);
+    const auto t1 = std::chrono::steady_clock::now();
+    for (int b = 0; b < blocks; ++b)
+    {
+        juce::MidiBuffer in;
+        for (int e = 0; e < 8; ++e)
+            in.addEvent (rng() % 2 ? juce::MidiMessage::noteOn (1, 40 + (int) (rng() % 40), (juce::uint8) 100) : juce::MidiMessage::noteOff (1, 40 + (int) (rng() % 40)), (int) (rng() % 512));
+        run (p2, in, 512, false, &ph);
+    }
+    const double us2 = std::chrono::duration<double, std::micro> (std::chrono::steady_clock::now() - t1).count() / blocks;
+    std::printf ("time per 512-sample block, four 1/32T random arpeggiators with microtuning at 300 BPM: %.1f microseconds\n", us2);
+    CHECK (us2 < 200.0, "the busiest arpeggiator block takes %.1f microseconds (limit 200)", us2);
+}
+
+// ------------------------------------------------------------------------------------------------ 6b. milestone 2 through the plugin
+
+static void testMilestone2()
+{
+    // the Slot control loads a slot (automation)
+    {
+        Proc p; prepare (p);
+        setIndex (P (p, VtParams::slot), 3);
+        run (p, {}, 64);
+        auto s = p.getStateCopy();
+        CHECK (s.current == 3 && vates::edit::sameSlot (s.work, vates::factorySlot (3)), "the Slot control at 4 loads factory slot 4");
+        p.editState ([] (vates::State& st) { st.work.cell[0][0].scale = 1; });
+        run (p, {}, 64);
+        CHECK (p.getStateCopy().work.cell[0][0].scale == 1, "an edit after loading stays (the slot is not loaded again)");
+        p.loadSlot (8);
+        run (p, {}, 64);
+        CHECK (p.getStateCopy().current == 8 && getIndex (P (p, VtParams::slot)) == 8, "Load from the panel sets the Slot control too");
+        p.saveSlot (2);
+        run (p, {}, 64);
+        s = p.getStateCopy();
+        CHECK (s.current == 2 && vates::edit::matchesSlot (s, 2) && getIndex (P (p, VtParams::slot)) == 2, "Save from the panel");
+    }
+    // MIDI mode Scale: the scale played in reaches the saved state (and the panel)
+    {
+        Proc p; prepare (p);
+        p.editState ([] (vates::State& st) { st.work.midiMode[0] = vates::kMidiScale; });
+        run (p, {}, 64);
+        juce::MidiBuffer b; b.addEvent (juce::MidiMessage::noteOn (1, 62, (juce::uint8) 100), 0); b.addEvent (juce::MidiMessage::noteOn (1, 66, (juce::uint8) 100), 3);
+        const auto o = run (p, b, 64);
+        CHECK (o.empty(), "scale keys are not heard");
+        run (p, {}, 64);
+        CHECK (vates::heardMask (p.getStateCopy().work.cell[0][0]) == ((1u << 2) | (1u << 6)), "channel 1's scale at harmony 1 is now D F#");
+        juce::MemoryBlock mb; p.getStateInformation (mb);
+        Proc q; q.setStateInformation (mb.getData(), (int) mb.getSize());
+        CHECK (vates::heardMask (q.getStateCopy().work.cell[0][0]) == ((1u << 2) | (1u << 6)), "and is saved with the project");
+    }
+    // an arpeggiator on Logic's tempo through the plugin; stop ends it
+    {
+        Proc p; FakePlayHead ph; ph.playing = true; p.setPlayHead (&ph); prepare (p);
+        p.editState ([] (vates::State& st) { st.work.arp[0] = true; });
+        setIndex (P (p, VtParams::clockIds[0]), 7);   // 1/16
+        Instrument inst;
+        inst.feed (run (p, one (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100)), 64, false, &ph));
+        int ons1 = 0;
+        for (int b = 0; b < 375; ++b) for (auto& o : run (p, {}, 64, false, &ph)) { inst.feed ({ o }); ons1 += o.m.isNoteOn() && o.m.getChannel() == 1 ? 1 : 0; }
+        CHECK (ons1 == 4, "1/16 arpeggiator: four more steps in one beat (%d)", ons1);
+        ph.playing = false;
+        inst.feed (run (p, {}, 64, false, &ph));
+        inst.feed (run (p, one (juce::MidiMessage::noteOff (1, 60)), 64, false, &ph));
+        CHECK (inst.sounding() == 0, "stop: the arpeggio ends");
+    }
+    // microtuning: the pitch bend comes just before the note, on its channel
+    {
+        Proc p; prepare (p);
+        p.editState ([] (vates::State& st) { st.work.cell[0][0].micro[4] = 25; st.routing.bendRange = 4; });
+        run (p, {}, 64);
+        const auto o = run (p, one (juce::MidiMessage::noteOn (1, 64, (juce::uint8) 100), 10), 64);
+        bool before = false;
+        for (size_t i = 0; i + 1 < o.size(); ++i)
+            if (o[i].m.isPitchWheel() && o[i].m.getChannel() == 1 && o[i].m.getPitchWheelValue() == 8235 && o[i + 1].m.isNoteOn()
+                && o[i + 1].m.getChannel() == 1 && o[i].pos == o[i + 1].pos) before = true;
+        CHECK (before, "E +25 cents at Bend Range 48: pitch bend 8235 on channel 1 just before its note");
+        Instrument inst; inst.feed (o);
+        p.reset(); inst.feed (run (p, {}, 64));
+        CHECK (inst.centred() && inst.sounding() == 0, "reset: the note ends and the bend goes back to the centre");
+    }
 }
 
 // ------------------------------------------------------------------------------------------------ 7. panel
@@ -572,7 +701,13 @@ static void testPanel()
             s.work.share = 2; s.work.hold = 1;
             for (int k = 0; k < 4; ++k) { s.routing.source[k] = vates::kSrcCC; s.routing.cc[k] = 31; s.routing.listen[k] = 16; s.routing.out[k] = 16; }
             s.routing.control = 16; s.routing.harmonyCC = 31; s.routing.transposeCC = 31; s.routing.ccLow = 24; s.routing.ccHigh = 120;
+            for (int k = 0; k < 4; ++k) { s.work.arp[k] = true; s.work.midiMode[k] = vates::kMidiNotesQuantize; s.work.cell[k][7].arpMode = vates::kArpPendulum;
+                                          s.work.cell[k][7].arpSpread = 4; s.work.cell[k][7].gate = vates::kGateReset; for (auto& m : s.work.cell[k][7].micro) m = -50; }
+            for (int k = 1; k < 4; ++k) s.work.interaction[k] = vates::kInterNormalise;
+            s.routing.bendRange = 5; s.routing.seed = 9999; s.current = 9; s.work.cell[0][0].scale = 0;
         });
+        for (auto* id : VtParams::clockIds) setIndex (P (a, id), 8);
+        a.view.microNote = 1; a.view.slotTarget = 9;
         setIndex (P (a, VtParams::transpose), 0);
         a.view.channel = 3; a.view.follow = false; a.view.editHarmony = 7; a.view.allHarmonies = true;
         checkDrawn (a, "widest settings");
@@ -600,10 +735,11 @@ static void testPanel()
             for (size_t j = i + 1; j < hs.size(); ++j)
                 if (hs[i].r.intersects (hs[j].r) && ! (hs[i].kind == VatesPanel::kPiano && hs[j].kind == VatesPanel::kPiano))
                     if (++overlaps < 6) std::printf ("  overlap: %s %d and %s %d\n", hs[i].name, hs[i].a, hs[j].name, hs[j].a);
-        for (auto* c : { (juce::Component*) &panel.getHarmonyKnob(), (juce::Component*) &panel.getTransposeKnob(), (juce::Component*) &panel.getZoomMenu() })
+        for (auto* c : { (juce::Component*) &panel.getHarmonyKnob(), (juce::Component*) &panel.getTransposeKnob(), (juce::Component*) &panel.getZoomMenu(),
+                         (juce::Component*) &panel.getCentsKnob() })
             for (auto& h : hs)
                 if (c->getBounds().toFloat().intersects (h.r)) if (++overlaps < 6) std::printf ("  overlap: a knob or menu and %s\n", h.name);
-        CHECK (overlaps == 0 && hs.size() > 60, "%d clickable areas and the knobs: none overlap (%d)", (int) hs.size(), overlaps);
+        CHECK (overlaps == 0 && hs.size() > 100, "%d clickable areas and the knobs: none overlap (%d)", (int) hs.size(), overlaps);
         for (auto& h : hs)
             CHECK (juce::Rectangle<float> (0, 0, (float) VatesPanel::W, (float) VatesPanel::H).contains (h.r), "%s is on the panel", h.name);
 
@@ -637,9 +773,54 @@ static void testPanel()
         CHECK (getIndex (P (p, VtParams::onIds[1])) == 0, "clicking OUT 2 switches channel 2 off");
         c = mid (find (VatesPanel::kFollow, 0)); panel.click (c.x, c.y);
         CHECK (p.view.follow, "Follow on again");
+        // ---- milestone 2: channel 1 at harmony 1
+        c = mid (find (VatesPanel::kSelect, 0)); panel.click (c.x, c.y);
+        c = mid (find (VatesPanel::kArpOn, 0)); panel.click (c.x, c.y);
+        CHECK (p.getStateCopy().work.arp[0], "ARP ON CHANNEL 1");
+        c = mid (find (VatesPanel::kArpMode, 3)); panel.click (c.x, c.y);
+        c = mid (find (VatesPanel::kSpread, 3)); panel.click (c.x, c.y);
+        CHECK (p.getStateCopy().work.cell[0][0].arpMode == vates::kArpSpiral && p.getStateCopy().work.cell[0][0].arpSpread == 3, "Spiral, spread 3");
+        panel.applyMenu (VatesPanel::kClock, 0, 8);
+        CHECK (getIndex (P (p, VtParams::clockIds[0])) == 7, "Clock 1/16 sets channel 1's clock control");
+        c = mid (find (VatesPanel::kGate, 2)); panel.click (c.x, c.y);
+        CHECK (p.getStateCopy().work.cell[0][0].gate == vates::kGateReset, "Gate: Reset");
+        c = mid (find (VatesPanel::kMicroNote, 4)); panel.click (c.x, c.y);
+        CHECK (p.view.microNote == 4, "the E of the microtuning strip is chosen");
+        panel.getCentsKnob().setValue (-25.0, juce::sendNotificationSync);
+        CHECK (p.getStateCopy().work.cell[0][0].micro[4] == -25, "the cents knob tunes E to -25 cents");
+        c = mid (find (VatesPanel::kMicroClear, 0)); panel.click (c.x, c.y);
+        CHECK (p.getStateCopy().work.cell[0][0].micro[4] == 0, "Clear");
+        c = mid (find (VatesPanel::kMidiMode, 3)); panel.click (c.x, c.y);
+        CHECK (p.getStateCopy().work.midiMode[0] == vates::kMidiNotesQuantize, "MIDI mode: Notes + quantize");
+        c = mid (find (VatesPanel::kSelect, 1)); panel.click (c.x, c.y);
+        c = mid (find (VatesPanel::kInter, 2)); panel.click (c.x, c.y);
+        auto m2 = p.getStateCopy().work;
+        CHECK (m2.interaction[1] == vates::kInterShift && m2.interaction[3] == vates::kInterShift && m2.midiMode[3] == vates::kMidiNotesQuantize,
+               "Shift with MIDI in use: every channel the same MIDI mode and interaction");
+        c = mid (find (VatesPanel::kCopy, 0)); panel.click (c.x, c.y);             // copy harmony 1
+        c = mid (find (VatesPanel::kEditHarmony, 2)); panel.click (c.x, c.y);
+        c = mid (find (VatesPanel::kPaste, 0)); panel.click (c.x, c.y);            // paste into harmony 3
+        bool pasted = true;
+        for (int k = 0; k < 4; ++k) pasted = pasted && p.getStateCopy().work.cell[k][2].scale == m2.cell[k][0].scale && p.getStateCopy().work.cell[k][2].arpMode == m2.cell[k][0].arpMode;
+        CHECK (pasted, "Copy harmony 1, Paste into harmony 3 (all four channels)");
+        c = mid (find (VatesPanel::kFollow, 0)); panel.click (c.x, c.y);
+        c = mid (find (VatesPanel::kSlotCell, 6)); panel.click (c.x, c.y);
+        CHECK (p.view.slotTarget == 6, "slot 7 is the target");
+        panel.applyMenu (VatesPanel::kSlotSave, 0, 1);
+        CHECK (p.getStateCopy().current == 6 && vates::edit::matchesSlot (p.getStateCopy(), 6) && getIndex (P (p, VtParams::slot)) == 6, "Save into slot 7");
+        c = mid (find (VatesPanel::kSlotCell, 1)); panel.click (c.x, c.y);
+        panel.applyMenu (VatesPanel::kSlotLoad, 0, 1);
+        CHECK (p.getStateCopy().current == 1 && vates::edit::sameSlot (p.getStateCopy().work, vates::factorySlot (1)), "Load slot 2");
+        panel.applyMenu (VatesPanel::kFactory, 0, 1);
+        CHECK (vates::edit::sameSlot (p.getStateCopy().slots[6], vates::factorySlot (6)), "Factory tables put slot 7 back");
+        panel.applyMenu (VatesPanel::kBendRange, 0, 1);
+        panel.applyMenu (VatesPanel::kSeed, 0, 9);
+        CHECK (p.getStateCopy().routing.bendRange == 0 && p.getStateCopy().routing.seed == 9, "Bend Range Off, Arp Seed 9");
         // menus: every item of every menu can be chosen and lands in range
         const VatesPanel::Kind menus[] = { VatesPanel::kInputMenu, VatesPanel::kOutMenu, VatesPanel::kHarmonySrc, VatesPanel::kTransposeSrc,
-                                           VatesPanel::kShare, VatesPanel::kHold, VatesPanel::kControl, VatesPanel::kCcRange };
+                                           VatesPanel::kShare, VatesPanel::kHold, VatesPanel::kControl, VatesPanel::kCcRange,
+                                           VatesPanel::kBendRange, VatesPanel::kSeed, VatesPanel::kClock, VatesPanel::kSlotLoad,
+                                           VatesPanel::kSlotSave, VatesPanel::kFactory };
         int items = 0;
         for (auto k : menus)
             for (int a = 0; a < 4; ++a)
@@ -684,7 +865,7 @@ static void testPanel()
         timeIt (true, 3);
         const double tick = timeIt (true, 40);
         liveRects.clear();
-        for (const auto& a : VatesPanel::changeAreas()) liveRects.add (a.toFloat().transformedBy (juce::AffineTransform::scale (s)).getSmallestIntegerContainer());
+        liveRects.add (VatesPanel::changeBounds().toFloat().transformedBy (juce::AffineTransform::scale (s)).getSmallestIntegerContainer());
         const double change = timeIt (true, 20);
         std::printf ("drawing at zoom %.0f%%: live update while playing %.2f ms, after a harmony or setting change %.2f ms, the whole panel every time %.2f ms\n",
                      s * 100.0f, tick, change, whole);
@@ -728,6 +909,25 @@ static void writeSnapshots (const juce::File& dir)
         run (p, one (juce::MidiMessage::noteOn (16, 38, (juce::uint8) 100)), 64);
         hold (p, 67);
     });
+    shoot ("panel-7-arpeggiator.png", [&] (Proc& p) {
+        p.editState ([] (vates::State& s) { s.work.arp[0] = true; for (auto& c : s.work.cell[0]) { c.arpMode = vates::kArpSpiral; c.arpSpread = 2; } });
+        setIndex (P (p, VtParams::clockIds[0]), 7);
+        hold (p, 60); run (p, {}, 64); run (p, one (juce::MidiMessage::noteOff (1, 60)), 64); hold (p, 60);
+    });
+    shoot ("panel-8-microtuned-slot-midi.png", [&] (Proc& p) {
+        p.loadSlot (8);
+        p.editState ([] (vates::State& s) { s.work.midiMode[1] = vates::kMidiNotesQuantize; s.work.cell[1][0].scale = 0xFFF; });
+        p.view.channel = 1; p.view.microNote = 2; p.view.slotTarget = 4;
+        hold (p, 62); run (p, one (juce::MidiMessage::noteOn (2, 64, (juce::uint8) 100)), 64);
+    });
+    shoot ("panel-9-shift-register.png", [&] (Proc& p) {
+        p.editState ([] (vates::State& s) { for (int k = 0; k < 4; ++k) s.work.midiMode[k] = vates::kMidiNotes; for (int k = 1; k < 4; ++k) s.work.interaction[k] = vates::kInterShift;
+                                            for (auto& r : s.work.cell) for (auto& c : r) c.octave = 0; });
+        p.view.channel = 2;
+        juce::MidiBuffer b;
+        int t = 0; for (int n : { 60, 64, 67, 71 }) { b.addEvent (juce::MidiMessage::noteOn (1, n, (juce::uint8) 100), t); t += 120; }
+        run (p, b, 512);
+    });
     shoot ("panel-5-zoom-75.png", [&] (Proc& p) { hold (p, 60); }, 0);
     shoot ("panel-6-zoom-200.png", [&] (Proc& p) { hold (p, 60); }, 4);
 }
@@ -755,6 +955,7 @@ int main (int argc, char** argv)
     fuzz (13, true, 88200.0);
     fuzz (14, true, 96000.0);
     testTime();
+    testMilestone2();
     testPanel();
     std::printf ("plugin checks: %d checks, %d failed\n", checks, failures);
     return failures == 0 ? 0 : 1;

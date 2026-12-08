@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.2.0 — milestone 2 (built 2026-12-07; Logic test pending)
+
+- Arpeggiators per channel: Up, Down, Pendulum, Spiral, Random; Spread 1 to 4 octaves; Clock In notes or 1/1 to 1/32T
+  on Logic's tempo (automatable, sample-accurate); Gate Reset; Random seeded (Arp Seed) and tied to song position.
+- Microtuning: each note -50 to +50 cents per channel and harmony, sent as pitch bend (Bend Range Off, 2, 12, 24, 48,
+  96; default 48). Bends go back to the centre at stop, bypass, reset and All Notes Off.
+- Channel interactions: Normalise and Shift (by gate 1, or by MIDI note-ons).
+- The Expand's MIDI modes per channel: Scale from MIDI, Notes, Notes + quantize, with the guide's rules (read in full).
+- 10 slots: Load, Save (both ask first), Copy and Paste of a harmony, Factory tables; the Slot control loads its slot;
+  a project never loads one. The 10 factory tables, rebuilt from theory (guesses named in the README).
+- The panel's milestone 2 sections are live; no control is dimmed for a later milestone any more.
+- Saved state version 2 (a 0.1.0 project loads unchanged; its placeholder slots become the factory tables). No control
+  added, renamed or moved; the 0.2.0 golden control list and project are in `check/golden/`.
+- Checks: the milestone 2 tests listed in the README.
+
 ## 0.1.0 — milestone 1 (finished 2026-12-07)
 
 - Logic test result (Bryn, M4 Mac mini with Logic 11.2.2 and Intel Mac with Logic 10.7.8): first build, steps 1 to 5 and

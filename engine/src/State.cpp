@@ -56,28 +56,11 @@ namespace
     }
 }
 
-Slot defaultSlot()
-{
-    Slot s;
-    const uint16_t major = (1u << 0) | (1u << 2) | (1u << 4) | (1u << 5) | (1u << 7) | (1u << 9) | (1u << 11);
-    const int deg[7] = { 0, 2, 4, 5, 7, 9, 11 };
-    for (int h = 0; h < kHarmonies; ++h)
-    {
-        const int d = h % 7;                                 // I ii iii IV V vi vii° I
-        s.cell[0][h].scale = major;
-        s.cell[1][h].scale = (uint16_t) (1u << deg[d]);                // root
-        s.cell[1][h].octave = -1;
-        s.cell[2][h].scale = (uint16_t) (1u << deg[(d + 2) % 7]);      // third
-        s.cell[3][h].scale = (uint16_t) (1u << deg[(d + 4) % 7]);      // fifth
-    }
-    return s;
-}
-
 State defaultState()
 {
     State st;
     st.work = defaultSlot();
-    for (auto& sl : st.slots) sl = defaultSlot();   // M2 fills the factory tables
+    for (int i = 0; i < kSlots; ++i) st.slots[i] = factorySlot (i);
     return st;
 }
 
@@ -107,7 +90,7 @@ void clampAll (State& st)
 std::string serialize (const State& st)
 {
     std::ostringstream o;
-    o << "VATESIV 1\n";
+    o << "VATESIV 2\n";
     writeSlot (o, st.work, "W");
     for (int i = 0; i < kSlots; ++i) writeSlot (o, st.slots[i], std::to_string (i).c_str());
     o << "current " << (int) st.current << "\n";
@@ -128,6 +111,8 @@ bool parse (const std::string& text, State& out)
     std::istringstream in (text);
     std::string line;
     if (! std::getline (in, line) || line.rfind ("VATESIV ", 0) != 0) return false;
+    // Version 1 (0.1.0) saved placeholder slots (the factory tables arrived in 0.2.0): those are replaced below.
+    const bool fromFirstVersion = std::strtol (line.c_str() + 8, nullptr, 10) == 1;
     State st = defaultState();
     Slot* cur = nullptr;
     auto nums = [] (std::istringstream& ls, std::vector<long>& v) {
@@ -191,6 +176,8 @@ bool parse (const std::string& text, State& out)
         else if (key == "seed" && v.size() >= 1) st.routing.seed = (uint16_t) clampi ((int) v[0], 1, 9999);
         else if (key == "ccvel" && v.size() >= 1) st.routing.ccVelocity = (uint8_t) clampi ((int) v[0], 1, 127);
     }
+    if (fromFirstVersion)
+        for (int i = 0; i < kSlots; ++i) st.slots[i] = factorySlot (i);
     clampAll (st);
     out = st;
     return true;

@@ -846,6 +846,554 @@ static void testEngineBalance()
     CHECK (left == 0, "engine notes: all matched after a reset (%d left)", left);
 }
 
+// ------------------------------------------------------------------------------------------------ 6. milestone 2
+
+static Rig soloRig (uint16_t heard = 0xAB5)          // only channel 1 on, its scale at harmony 1 = heard (C major)
+{
+    Rig r;
+    for (int k = 1; k < 4; ++k) r.set.on[k] = false;
+    for (auto& c : r.st.work.cell[0]) { c.scale = heard; c.root = 0; }
+    r.program();
+    return r;
+}
+static std::vector<int> pitchesOn (const std::vector<Msg>& v, int ch)
+{
+    std::vector<int> p;
+    for (auto& [c, n] : onsOf (v)) if (c == ch) p.push_back (n);
+    return p;
+}
+static std::vector<int> refPool (uint16_t heard, int key, int spread)
+{
+    std::vector<int> p;
+    const int b = 12 * (int) std::floor (key / 12.0);
+    for (int n = b; n < b + 12 * spread; ++n) if (heard & (1u << (n % 12))) p.push_back (n);
+    return p;
+}
+static int refArp (const std::vector<int>& p, int mode, long long pos)
+{
+    const long long n = (long long) p.size();
+    switch (mode)
+    {
+        case kArpUp: return p[(size_t) (pos % n)];
+        case kArpDown: return p[(size_t) (n - 1 - pos % n)];
+        case kArpPendulum: { if (n == 1) return p[0]; const long long q = pos % (2 * n - 2); return p[(size_t) (q < n ? q : 2 * n - 2 - q)]; }
+        default: { const long long j = pos % n; return p[(size_t) (j % 2 == 0 ? j / 2 : n - 1 - j / 2)]; }   // spiral
+    }
+}
+
+static void testFactory()
+{
+    State d = defaultState();
+    CHECK (std::string (factoryName (0)) == "Diatonic major degrees" && std::string (factoryName (9)) == "Blank", "names");
+    for (int i = 0; i < kSlots; ++i)
+    {
+        Slot a = factorySlot (i);
+        CHECK (std::memcmp (&a, &d.slots[i], sizeof (Slot)) == 0, "a new plugin's slot %d is factory table %d", i + 1, i + 1);
+    }
+    Slot w = defaultSlot(), f0 = factorySlot (0);
+    CHECK (std::memcmp (&w, &f0, sizeof (Slot)) == 0, "the first load plays factory slot 1");
+    // degree chords: harmony h = degree h of the scale; ch2 root, ch3 third, ch4 fifth; ch1 the whole scale
+    const int scales[3][7] = { { 0, 2, 4, 5, 7, 9, 11 }, { 0, 2, 3, 5, 7, 8, 11 }, { 0, 2, 3, 5, 7, 9, 11 } };
+    for (int s = 0; s < 3; ++s)
+    {
+        Slot sl = factorySlot (s);
+        for (int h = 0; h < 8; ++h)
+        {
+            const int dg = h % 7;
+            uint16_t m = 0; for (int p : scales[s]) m |= (uint16_t) (1u << p);
+            CHECK (heardMask (sl.cell[0][h]) == m && heardMask (sl.cell[1][h]) == (1u << scales[s][dg])
+                   && heardMask (sl.cell[2][h]) == (1u << scales[s][(dg + 2) % 7]) && heardMask (sl.cell[3][h]) == (1u << scales[s][(dg + 4) % 7])
+                   && sl.cell[1][h].octave == -1, "slot %d harmony %d is degree %d", s + 1, h + 1, dg + 1);
+        }
+    }
+    Slot c5 = factorySlot (3);
+    for (int h = 0; h < 8; ++h) CHECK (heardMask (c5.cell[1][h]) == (1u << ((7 * h) % 12)) && heardMask (c5.cell[2][h]) == (1u << ((7 * h + 4) % 12)), "circle of fifths harmony %d", h + 1);
+    Slot ch = factorySlot (4);
+    for (int h = 0; h < 8; ++h) CHECK (heardMask (ch.cell[1][h]) == (1u << h), "chromatic progression harmony %d", h + 1);
+    Slot m2 = factorySlot (5);
+    for (int h = 0; h < 8; ++h)
+        for (int k = 1; k < 4; ++k) CHECK ((heardMask (m2.cell[k][h]) & 0x6DB) == heardMask (m2.cell[k][h]), "Messiaen mode 2 chords stay in the mode (%d %d)", h, k);
+    Slot mt = factorySlot (8);
+    bool tuned = false;
+    for (int h = 0; h < 8; ++h) for (int p = 0; p < 12; ++p) { tuned = tuned || mt.cell[0][h].micro[p] != 0; CHECK (std::abs (mt.cell[0][h].micro[p]) <= 50, "cents in range"); }
+    CHECK (tuned, "the microtuned bank is microtuned");
+    Slot b = factorySlot (9);
+    for (auto& r : b.cell) for (auto& c : r) CHECK (c.scale == 0, "Blank is empty");
+    // a 0.1.0 state: its placeholder slots become the factory tables, its working state stays
+    State v1 = defaultState(); v1.work.cell[0][0].scale = 5; for (auto& s : v1.slots) s = defaultSlot();
+    std::string t = serialize (v1); t.replace (0, 9, "VATESIV 1");
+    State back; CHECK (parse (t, back), "a 0.1.0 state loads");
+    CHECK (back.work.cell[0][0].scale == 5, "a 0.1.0 state keeps what plays");
+    for (int i = 0; i < kSlots; ++i) { Slot f = factorySlot (i); CHECK (std::memcmp (&back.slots[i], &f, sizeof (Slot)) == 0, "a 0.1.0 state gets factory slot %d", i + 1); }
+    CHECK (serialize (d).rfind ("VATESIV 2\n", 0) == 0, "0.2.0 saves version 2");
+}
+
+static void testEditM2()
+{
+    Slot s;
+    edit::setInteraction (s, 1, kInterShift);
+    CHECK (s.interaction[1] == kInterShift && s.midiMode[1] == kMidiOff, "no MIDI: an interaction is just set");
+    edit::setMidiMode (s, 2, kMidiNotes);
+    CHECK (s.midiMode[2] == kMidiNotes && s.interaction[1] == kInterNone, "a MIDI mode change switches interactions off (the guide)");
+    edit::setInteraction (s, 3, kInterNormalise);
+    CHECK (s.midiMode[0] == kMidiNotes && s.midiMode[3] == kMidiNotes && s.interaction[1] == kInterNormalise
+           && s.interaction[2] == kInterNormalise && s.interaction[3] == kInterNormalise && s.interaction[0] == kInterNone,
+           "an interaction with MIDI sets every channel to the same MIDI mode and interaction (the guide)");
+    edit::setInteraction (s, 2, kInterNone);
+    CHECK (s.interaction[1] == kInterNone && s.interaction[3] == kInterNone && s.midiMode[1] == kMidiNotes, "and off for all");
+    edit::setMidiMode (s, 0, kMidiOff);
+    edit::setInteraction (s, 0, kInterShift);
+    CHECK (s.interaction[0] == kInterNone, "channel 1 has no interaction");
+    // copy and paste of a harmony (all four channels)
+    Slot g = factorySlot (3);
+    Cell copied[4]; for (int k = 0; k < 4; ++k) copied[k] = g.cell[k][2];
+    copied[1].micro[5] = 20; copied[2].group = kGroupB;
+    edit::pasteHarmony (g, 4, copied, false);
+    bool same = true; for (int k = 0; k < 4; ++k) same = same && std::memcmp (&g.cell[k][4], &copied[k], sizeof (Cell)) == 0;
+    CHECK (same && g.cell[0][5].scale == factorySlot (3).cell[0][5].scale, "paste a harmony into harmony 5 only: all four channels, every setting");
+    edit::pasteHarmony (g, 0, copied, true);
+    same = true; for (int h = 0; h < 8; ++h) for (int k = 0; k < 4; ++k) same = same && g.cell[k][h].scale == copied[k].scale;
+    CHECK (same, "paste a harmony into every harmony");
+    g.cell[0][4].micro[5] = 20;
+    edit::clearMicro (g, 0, 4, false);
+    CHECK (g.cell[0][4].micro[5] == 0, "clear the microtuning");
+    // slots
+    State st = defaultState();
+    CHECK (edit::matchesSlot (st, 0), "a new plugin plays slot 1 unchanged");
+    edit::loadSlot (st, 3);
+    CHECK (st.current == 3 && edit::matchesSlot (st, 3) && ! edit::matchesSlot (st, 0), "load");
+    st.work.cell[0][0].scale = 1;
+    CHECK (! edit::matchesSlot (st, 3), "changed after loading");
+    edit::saveSlot (st, 7);
+    CHECK (st.current == 7 && edit::matchesSlot (st, 7) && st.slots[7].cell[0][0].scale == 1, "save");
+    edit::factoryReset (st);
+    Slot f7 = factorySlot (7);
+    CHECK (std::memcmp (&st.slots[7], &f7, sizeof (Slot)) == 0 && st.work.cell[0][0].scale == 1, "factory tables: slots back, what plays kept");
+}
+
+static void testArpNotesClock()
+{
+    const uint16_t heard = 0xAB5;            // C major
+    for (int mode = 0; mode < 4; ++mode)
+        for (int spread = 1; spread <= 4; ++spread)
+            for (int key : { 60, 66, 37 })
+            {
+                Rig r = soloRig (heard);
+                r.st.work.arp[0] = true;
+                for (auto& c : r.st.work.cell[0]) { c.arpMode = (uint8_t) mode; c.arpSpread = (uint8_t) spread; }
+                r.program();
+                const auto pool = refPool (heard, key, spread);
+                bool ok = true;
+                for (int i = 0; i < 40; ++i)
+                {
+                    auto o = r.block ({ on (1, key) }, 64);
+                    r.block ({ off (1, key) }, 64);
+                    const auto p = pitchesOn (o, 1);
+                    ok = ok && p.size() == 1 && p[0] == refArp (pool, mode, i);
+                }
+                CHECK (ok, "arpeggiator mode %d spread %d key %d: each incoming note is the next step", mode, spread, key);
+            }
+    // random: in the pool, repeatable with the same seed, different with another
+    auto run = [] (int seed) {
+        Rig r = soloRig (0xFFF);
+        r.st.work.arp[0] = true; r.st.routing.seed = (uint16_t) seed;
+        for (auto& c : r.st.work.cell[0]) { c.arpMode = kArpRandom; c.arpSpread = 2; }
+        r.program();
+        std::vector<int> v;
+        for (int i = 0; i < 64; ++i) { auto o = r.block ({ on (1, 60) }, 64); r.block ({ off (1, 60) }, 64); auto p = pitchesOn (o, 1); v.push_back (p.empty() ? -1 : p[0]); }
+        return v;
+    };
+    const auto a = run (7), b = run (7), c = run (8);
+    bool inPool = true; for (int x : a) inPool = inPool && x >= 60 && x < 84;
+    CHECK (a == b && a != c && inPool, "random arpeggiator: seeded, in its notes");
+    // the gate's Reset option: the next step is the first note again
+    Rig r = soloRig (heard);
+    r.st.work.arp[0] = true; r.st.work.cell[0][0].gate = kGateReset; r.program();
+    for (int i = 0; i < 3; ++i) { r.block ({ on (1, 60) }, 64); r.block ({ off (1, 60) }, 64); }
+    r.block ({ on (16, 36), off (16, 36, 5) }, 64);
+    auto o = r.block ({ on (1, 60) }, 64);
+    CHECK (pitchesOn (o, 1) == std::vector<int> { 60 }, "Reset: back to the first note");
+    // empty scale: silent; no clock from a CC input
+    Rig e = soloRig (0); e.st.work.arp[0] = true; e.program();
+    CHECK (pitchesOn (e.block ({ on (1, 60) }, 64), 1).empty(), "arpeggiator with an empty scale is silent");
+}
+
+static void testArpTempo()
+{
+    // 120 BPM at 48 kHz: a quarter = 24000 samples, 1/16 = 6000.
+    auto run = [] (int bs, int clock, int mode, double sr, long long pressAt, long long releaseAt, long long length) {
+        Rig r (sr);
+        for (int k = 1; k < 4; ++k) r.set.on[k] = false;
+        r.st.work.arp[0] = true;
+        for (auto& c : r.st.work.cell[0]) { c.arpMode = (uint8_t) mode; c.arpSpread = 2; c.scale = 0xAB5; }
+        r.program();
+        r.set.clock[0] = clock;
+        r.tr.playing = true; r.tr.havePpq = true; r.tr.bpm = 120.0;
+        std::vector<std::tuple<long long,int,int>> out;
+        while (r.now < length)
+        {
+            r.tr.ppq = (double) r.now / sr * 2.0;   // from the sample count (no drift)
+            std::vector<InEvent> ev;
+            if (pressAt >= r.now && pressAt < r.now + bs) ev.push_back (on (1, 60, 100, (int) (pressAt - r.now)));
+            if (releaseAt >= r.now && releaseAt < r.now + bs) ev.push_back (off (1, 60, (int) (releaseAt - r.now)));
+            for (auto& m : r.block (ev, bs)) if (! m.passed) out.push_back ({ m.at, m.status, m.d1 });
+        }
+        return out;
+    };
+    const auto ref = run (1, 7, kArpUp, 48000.0, 1000, 60000, 72000);
+    std::vector<long long> ons; std::vector<int> pitches;
+    for (auto& [at, s, d] : ref) if ((s & 0xF0) == 0x90) { ons.push_back (at); pitches.push_back (d); }
+    const std::vector<long long> expectAt { 1000, 6000, 12000, 18000, 24000, 30000, 36000, 42000, 48000, 54000 };
+    CHECK (ons == expectAt, "1/16 arpeggiator: first note at the press, then on every 1/16 line (%d notes)", (int) ons.size());
+    const auto pool = refPool (0xAB5, 60, 2);
+    bool up = pitches.size() == expectAt.size();
+    for (size_t i = 0; up && i < pitches.size(); ++i) up = pitches[i] == pool[i % pool.size()];
+    CHECK (up, "the steps go up the scale");
+    bool ends = ! ref.empty() && (std::get<1> (ref.back()) & 0xF0) == 0x80 && std::get<0> (ref.back()) == 60000;
+    CHECK (ends, "releasing the key ends the arpeggio at once");
+    for (int clock = 1; clock < kNumClocks; ++clock)
+        for (int mode : { (int) kArpPendulum, (int) kArpRandom })
+        {
+            const auto r1 = run (1, clock, mode, 48000.0, 777, 150000, 160000);
+            bool same = true;
+            for (int bs : { 2, 7, 64, 441, 512, 1024, 4096, 8192 }) same = same && run (bs, clock, mode, 48000.0, 777, 150000, 160000) == r1;
+            CHECK (same, "clock %d mode %d: every block size 1 to 8192 gives the same notes at the same samples", clock, mode);
+        }
+    // sample rates: the same times in seconds
+    for (double sr : { 44100.0, 88200.0, 96000.0 })
+    {
+        const auto v = run (512, 5, kArpUp, sr, (long long) (sr * 0.02), (long long) (sr * 1.2), (long long) (sr * 1.3));
+        std::vector<double> t; for (auto& [at, s, d] : v) if ((s & 0xF0) == 0x90) t.push_back ((double) at / sr);
+        bool ok = t.size() == 5;   // press at 0.02 s, then 1/8 lines at 0.25, 0.5, 0.75, 1.0 s
+        const double want[5] = { 0.02, 0.25, 0.5, 0.75, 1.0 };
+        for (size_t i = 0; ok && i < 5; ++i) ok = std::fabs (t[i] - want[i]) <= 1.0 / sr + 1e-9;
+        CHECK (ok, "%.1f kHz: 1/8 steps at the right times", sr / 1000.0);
+    }
+}
+
+// The cycle: Logic plays the region's note again at the cycle's start each pass. Every pass must sound the same,
+// random arpeggiators included, at every block size.
+static void testArpCycle()
+{
+    for (int clock : { 0, 5, 9 })
+        for (int bs : { 1, 64, 441, 1024, 4096 })
+        {
+            Rig r;
+            for (int k = 1; k < 4; ++k) r.set.on[k] = false;
+            r.st.work.arp[0] = true;
+            for (auto& c : r.st.work.cell[0]) { c.arpMode = kArpRandom; c.arpSpread = 3; c.scale = 0xAB5; }
+            r.program();
+            r.set.clock[0] = clock;
+            r.tr.playing = true; r.tr.havePpq = true; r.tr.bpm = 120.0; r.tr.looping = true; r.tr.loopStart = 4.0; r.tr.loopEnd = 8.0;
+            const long long pass = 96000;
+            std::vector<std::vector<std::pair<long long,int>>> passes (5);
+            long long played = 0;
+            while (played < pass * 5)
+            {
+                const long long inPass = played % pass;
+                const int n = (int) std::min<long long> (bs, pass - inPass);
+                r.tr.ppq = 4.0 + (double) inPass / 24000.0;
+                std::vector<InEvent> ev;
+                for (long long at : { 0LL, 30000LL, 50000LL, 70000LL })     // the region: four notes
+                    if (at >= inPass && at < inPass + n) ev.push_back (on (1, 60 + (int) at / 10000, 100, (int) (at - inPass)));
+                for (long long at : { 20000LL, 45000LL, 65000LL, 90000LL })
+                    if (at >= inPass && at < inPass + n) ev.push_back (off (1, 60 + (int) (at < 30000 ? 0 : at < 50000 ? 30000 : at < 70000 ? 50000 : 70000) / 10000, (int) (at - inPass)));
+                std::sort (ev.begin(), ev.end(), [] (const InEvent& a, const InEvent& b) { return a.offset < b.offset; });
+                for (auto& m : r.block (ev, n))
+                    if (! m.passed && (m.status & 0xF0) == 0x90) passes[(size_t) (played / pass)].push_back ({ (m.at - (played - inPass)), m.d1 });
+                played += n;
+            }
+            bool same = ! passes[1].empty();
+            for (int p = 2; p < 5; ++p) same = same && passes[(size_t) p] == passes[1];
+            CHECK (same, "cycle, clock %d, block %d: every pass plays the same notes at the same samples (%d notes)", clock, bs, (int) passes[1].size());
+        }
+}
+
+static void testMicrotuning()
+{
+    for (int range = 0; range < kNumBendRanges; ++range)
+        for (int cents : { -50, -25, -1, 1, 13, 50 })
+        {
+            Rig r = soloRig (0xAB5);
+            r.st.routing.bendRange = (uint8_t) range;
+            r.st.work.cell[0][0].micro[4] = (int8_t) cents;
+            r.program();
+            auto o = r.block ({ on (1, 64) }, 64);
+            const int semis = kBendRanges[range];
+            const int want = semis == 0 ? -1 : std::clamp (8192 + (int) std::lround (cents * 8192.0 / (100.0 * semis)), 0, 16383);
+            int got = -1; bool before = false;
+            for (size_t i = 0; i < o.size(); ++i)
+                if (! o[i].passed && (o[i].status & 0xF0) == 0xE0)
+                {
+                    got = o[i].d1 | (o[i].d2 << 7);
+                    before = i + 1 < o.size() && (o[i + 1].status & 0xF0) == 0x90 && o[i + 1].at == o[i].at;
+                }
+            CHECK (got == want && (want < 0 || before), "range %d, %d cents: pitch bend %d (got %d), sent just before the note", semis, cents, want, got);
+        }
+    Rig r = soloRig (0xAB5);
+    r.st.work.cell[0][0].micro[4] = 25; r.program();
+    auto a = r.block ({ on (1, 60) }, 64);
+    bool noBend = true; for (auto& m : a) noBend = noBend && (m.status & 0xF0) != 0xE0;
+    CHECK (noBend, "an untuned note on a channel never bent sends no pitch bend");
+    auto b = r.block ({ off (1, 60), on (1, 64, 100, 3) }, 64);
+    CHECK (r.eng.lastBend (0) == 8192 + 43, "E +25 cents at range 48 = 8235 (%d)", r.eng.lastBend (0));
+    r.st.work.cell[0][0].micro[4] = -10; r.program();
+    auto c = r.block ({}, 64);
+    CHECK (r.eng.lastBend (0) == 8192 - 17 && onsOf (c).empty(), "a cents edit retunes the sounding note without restriking it");
+    auto d = r.block ({ off (1, 64), on (1, 62, 100, 3) }, 64);
+    CHECK (r.eng.lastBend (0) == 8192, "an untuned note after a tuned one: back to the centre");
+    r.st.work.cell[0][0].micro[2] = 30; r.program();
+    r.block ({}, 64);
+    r.tr.playing = true; r.tr.havePpq = true; r.block ({}, 64);
+    r.tr.playing = false;
+    auto e = r.block ({}, 64);
+    bool centred = false; for (auto& m : e) centred = centred || ((m.status & 0xF0) == 0xE0 && m.d1 == 0 && m.d2 == 64);
+    CHECK (centred && r.eng.lastBend (0) == 8192 && r.eng.soundingCount() == 0, "stop: notes end and the pitch bend goes back to the centre");
+    // Bend Range Off: no pitch bend at all
+    Rig f = soloRig (0xAB5); f.st.routing.bendRange = 0; f.st.work.cell[0][0].micro[4] = 40; f.program();
+    auto g = f.block ({ on (1, 64) }, 64);
+    bool none = true; for (auto& m : g) none = none && (m.status & 0xF0) != 0xE0;
+    CHECK (none && onlyOn (g, 1, 64), "Bend Range Off: the note, untuned");
+    // a note moved by Post transpose keeps its scale note's cents
+    Rig p = soloRig (0xAB5); p.st.work.cell[0][0].micro[4] = 20; p.st.work.cell[0][0].trsp = kTrspPost; p.set.transpose = 3; p.program();
+    auto q = p.block ({ on (1, 64) }, 64);
+    CHECK (onlyOn (q, 1, 67) && p.eng.lastBend (0) == 8192 + 34, "Post transpose: E +20 cents played as G, still +20");
+}
+
+static void testInteractions()
+{
+    // normalisation: an empty channel follows the previous one
+    {
+        Rig r;
+        for (auto& row : r.st.work.cell) for (auto& c : row) { c.scale = 0xFFF; c.octave = 0; }
+        r.st.routing.listen[0] = 1; r.st.routing.source[1] = kSrcEmpty; r.st.routing.listen[2] = 3; r.st.routing.source[3] = kSrcEmpty;
+        r.st.work.interaction[1] = kInterNormalise; r.st.work.interaction[2] = kInterNormalise;
+        r.program();
+        r.block ({ on (1, 60) }, 64);
+        CHECK (r.eng.isSounding (0, 60) && r.eng.isSounding (1, 60) && r.eng.isSounding (2, 60) && ! r.eng.isSounding (3, 60),
+               "normalised channels 2 and 3 follow channel 1; channel 4 (no interaction) is silent");
+        r.block ({ on (3, 67) }, 64);
+        CHECK (r.eng.isSounding (2, 67) && r.eng.isSounding (1, 60), "a channel's own input wins");
+        r.block ({ off (1, 60), off (3, 67) }, 64);
+        CHECK (r.eng.soundingCount() == 0, "all released");
+    }
+    // shift register (MIDI off): gate 1 moves channel 1's note to 2, 2's to 3, 3's to 4
+    {
+        Rig r;
+        for (auto& row : r.st.work.cell) for (auto& c : row) { c.scale = 0xFFF; c.octave = 0; }
+        r.st.routing.listen[0] = 1;
+        for (int k = 1; k < 4; ++k) { r.st.routing.source[k] = kSrcEmpty; r.st.work.interaction[k] = kInterShift; r.st.work.cell[k][0].gate = kGateHold; }
+        r.program();
+        r.block ({ on (1, 60) }, 64);
+        r.block ({ on (16, 36), off (16, 36, 10) }, 64);
+        r.block ({ on (1, 62), off (1, 60, 1) }, 64);
+        r.block ({ on (16, 36), off (16, 36, 10) }, 64);
+        r.block ({ on (1, 64), off (1, 62, 1) }, 64);
+        r.block ({ on (16, 36), off (16, 36, 10) }, 64);
+        CHECK (r.eng.isSounding (0, 64) && r.eng.isSounding (1, 64) && r.eng.isSounding (2, 62) && r.eng.isSounding (3, 60),
+               "shift register: 64 / 64 / 62 / 60 after three clocks");
+        r.block ({ off (1, 64) }, 64);
+        CHECK (r.eng.soundingCount() == 0, "the shifted channels sound while channel 1 does");
+        r.st.work.cell[2][0].gate = kGateOff; r.program();
+        r.block ({ on (1, 65) }, 64);
+        CHECK (r.eng.isSounding (1, 62) == false && ! r.eng.isSounding (2, 62), "without Gate: Hold a channel does not shift");
+    }
+}
+
+static void testMidiModes()
+{
+    // Scale: MIDI channel 1 sets channel 1's scale at the playing harmony; those keys are not heard
+    {
+        Rig r = soloRig (0xAB5);
+        r.st.work.midiMode[0] = kMidiScale; r.set.harmony = 2; r.program();
+        auto o = r.block ({ on (1, 62), on (1, 66, 100, 1) }, 64);
+        CHECK (o.empty(), "scale keys make no sound and do not pass");
+        Slot w = r.st.work; r.eng.takeScaleEdits (w);
+        CHECK (heardMask (w.cell[0][2]) == ((1u << 2) | (1u << 6)) && w.cell[0][0].scale == 0xAB5 && ! r.eng.scaleEdited(), "the held keys are the scale");
+        auto p = r.block ({ on (5, 60) }, 64);
+        CHECK (onlyOn (p, 1, 62), "a note on another MIDI channel is quantized to it");
+        r.block ({ off (1, 62), off (1, 66), on (1, 64, 100, 2) }, 64);
+        w = r.st.work; r.eng.takeScaleEdits (w);
+        CHECK (heardMask (w.cell[0][2]) == (1u << 4), "a new chord after all keys were up replaces the scale");
+        r.set.harmony = 5; r.block ({}, 64);
+        w = r.st.work; r.eng.takeScaleEdits (w);
+        CHECK (heardMask (w.cell[0][5]) == (1u << 4), "keys held while the harmony changes set that harmony too");
+        r.st.work.cell[0][5].root = 2; r.program();
+        r.block ({ off (1, 64), on (1, 69, 100, 1) }, 64);
+        w = r.st.work; r.eng.takeScaleEdits (w);
+        CHECK (heardMask (w.cell[0][5]) == (1u << 9) && w.cell[0][5].root == 2, "with a Root the heard scale is what was played");
+    }
+    // MIDI to note: no quantizer; Octave and Transpose still work
+    {
+        Rig r;
+        r.st.work.midiMode[1] = kMidiNotes; r.st.work.cell[1][0].trsp = kTrspPost; r.set.transpose = 2; r.program();
+        auto o = r.block ({ on (2, 61) }, 64);
+        CHECK (onlyOn (o, 2, 51), "MIDI to note: C# 61, octave -1, +2 = 51 on channel 2 only (%d)", (int) onsOf (o).size());
+        r.block ({ off (2, 61) }, 64);
+        CHECK (r.eng.soundingCount() == 0, "released");
+    }
+    // MIDI to note with quantizing
+    {
+        Rig r;
+        r.st.work.midiMode[2] = kMidiNotesQuantize; r.program();
+        auto o = r.block ({ on (3, 61) }, 64);
+        CHECK (onlyOn (o, 3, 64), "MIDI 3 quantized to channel 3's scale (E)");
+    }
+    // the guide's chord trick: MIDI to note + shift register spreads a chord on MIDI channel 1 over the four channels
+    {
+        Rig r;
+        for (auto& row : r.st.work.cell) for (auto& c : row) { c.octave = 0; }
+        edit::setMidiMode (r.st.work, 0, kMidiNotes);
+        edit::setInteraction (r.st.work, 1, kInterShift);
+        r.program();
+        r.block ({ on (1, 60), on (1, 64, 100, 100), on (1, 67, 100, 200), on (1, 71, 100, 300) }, 512);
+        CHECK (r.eng.isSounding (0, 71) && r.eng.isSounding (1, 67) && r.eng.isSounding (2, 64) && r.eng.isSounding (3, 60),
+               "a four-note chord on MIDI 1: 71 / 67 / 64 / 60");
+        r.block ({ off (1, 60), off (1, 64), off (1, 67), off (1, 71) }, 64);
+        CHECK (r.eng.soundingCount() == 0, "chord released: silent");
+    }
+    // MIDI to note with quantizing + normalisation: the newer of own and previous MIDI channel
+    {
+        Rig r;
+        for (auto& row : r.st.work.cell) for (auto& c : row) { c.scale = 0xFFF; c.octave = 0; }
+        edit::setMidiMode (r.st.work, 0, kMidiNotesQuantize);
+        edit::setInteraction (r.st.work, 1, kInterNormalise);
+        r.program();
+        r.block ({ on (1, 60) }, 512);
+        CHECK (r.eng.isSounding (0, 60) && r.eng.isSounding (1, 60) && r.eng.isSounding (2, 60) && r.eng.isSounding (3, 60), "all follow MIDI 1");
+        r.block ({ on (2, 65) }, 512);
+        CHECK (r.eng.isSounding (0, 60) && r.eng.isSounding (1, 65) && r.eng.isSounding (3, 65), "MIDI 2 is newer for channels 2-4");
+        r.block ({ on (1, 70) }, 512);
+        CHECK (r.eng.isSounding (0, 70) && r.eng.isSounding (1, 70), "then MIDI 1 is newer again (OR of both)");
+        r.block ({ off (1, 60), off (1, 70), off (2, 65) }, 512);
+        CHECK (r.eng.soundingCount() == 0, "released");
+    }
+    // MIDI to note, Track & Hold: note-ons are ignored while the gate is low, note-offs never
+    {
+        Rig r;
+        r.st.work.midiMode[0] = kMidiNotes; r.st.work.cell[0][0].gate = kGateHold; r.st.work.cell[0][0].octave = 0;
+        for (int k = 1; k < 4; ++k) r.set.on[k] = false;
+        r.program();
+        r.block ({ on (16, 36), on (1, 60, 100, 2) }, 64);
+        CHECK (r.eng.isSounding (0, 60), "gate high: the key plays");
+        r.block ({ off (16, 36), on (1, 62, 100, 2) }, 64);
+        CHECK (r.eng.isSounding (0, 60) && ! r.eng.isSounding (0, 62), "gate low: a new key is ignored");
+        r.block ({ off (1, 60) }, 64);
+        CHECK (r.eng.soundingCount() == 0, "the held key's release ends it even though another key is down");
+    }
+}
+
+// Stuck notes with everything of milestone 2 moving: arpeggiators (both clocks), MIDI modes, interactions, slot loads,
+// microtuning, the cycle. At the end every note is off and every pitch bend is back in the centre.
+static void fuzzM2 (unsigned seed, long blocks)
+{
+    std::mt19937 rng (seed);
+    Rig r;
+    Instrument inst;
+    int bend[16]; for (auto& b : bend) b = 8192;
+    std::vector<std::pair<int,int>> held;
+    long events = 0;
+    State factory = defaultState();
+    for (long b = 0; b < blocks; ++b)
+    {
+        const int n = (int) (rng() % 8 == 0 ? rng() % 3 : 1 + rng() % 1024);
+        std::vector<InEvent> ev;
+        const int ne = (int) (rng() % 6);
+        std::vector<int> times;
+        for (int e = 0; e < ne; ++e) times.push_back (n > 0 ? (int) (rng() % (unsigned) n) : 0);
+        std::sort (times.begin(), times.end());
+        for (int e = 0; e < ne; ++e)
+        {
+            const int at = times[(size_t) e];
+            const int r2 = (int) (rng() % 30);
+            if (r2 < 12) { const int ch = 1 + (int) (rng() % 5), nt = 30 + (int) (rng() % 70); ev.push_back (on (ch, nt, 1 + (int) (rng() % 127), at)); held.push_back ({ ch, nt }); }
+            else if (r2 < 21 && ! held.empty()) { const size_t i = rng() % held.size(); ev.push_back (off (held[i].first, held[i].second, at)); held.erase (held.begin() + (long) i); }
+            else if (r2 < 25) { const int nt = 36 + (int) (rng() % 50); ev.push_back (on (16, nt, 100, at)); held.push_back ({ 16, nt }); }
+            else if (r2 < 26) ev.push_back (cc (1, 123, 0, at));
+            else if (r2 < 28) ev.push_back (cc (1 + (int) (rng() % 4), 20 + (int) (rng() % 4), (int) (rng() % 128), at));
+            else ev.push_back ({ at, (uint8_t) (0xE0 | (rng() % 16)), 0, 64, true });
+            ++events;
+        }
+        const int c = (int) (rng() % 30);
+        auto& w = r.st.work;
+        const int k = (int) (rng() % 4), h = (int) (rng() % 8);
+        if (c == 0) { r.tr.playing = ! r.tr.playing; r.tr.havePpq = true; }
+        else if (c == 1) r.tr.ppq = (rng() % 100);                    // relocate
+        else if (c == 2) r.tr.bpm = 40 + rng() % 200;                 // tempo change
+        else if (c == 3) { r.tr.looping = ! r.tr.looping; r.tr.loopStart = (double) (rng() % 8); r.tr.loopEnd = r.tr.loopStart + 0.25 + (rng() % 16) * 0.25; }
+        else if (c == 4) r.set.harmony = (int) (rng() % 8);
+        else if (c == 5) r.set.clock[k] = (int) (rng() % kNumClocks);
+        else if (c == 6) r.set.on[k] = rng() % 2;
+        else if (c == 7) { edit::loadSlot (r.st, (int) (rng() % 10)); r.program(); }   // slot load
+        else if (c == 8) { edit::setArp (w, k, rng() % 2); r.program(); }
+        else if (c == 9) { edit::setMidiMode (w, k, (int) (rng() % 4)); r.program(); }
+        else if (c == 10) { edit::setInteraction (w, 1 + (int) (rng() % 3), (int) (rng() % 3)); r.program(); }
+        else if (c == 11) { edit::setArpMode (w, k, h, (int) (rng() % 5), rng() % 2); edit::setSpread (w, k, h, 1 + (int) (rng() % 4), false); r.program(); }
+        else if (c == 12) { edit::setMicro (w, k, h, (int) (rng() % 12), (int) (rng() % 101) - 50, rng() % 2); r.program(); }
+        else if (c == 13) { r.st.routing.bendRange = (uint8_t) (rng() % 6); r.program(); }
+        else if (c == 14) { edit::setGate (w, k, h, (int) (rng() % 3), rng() % 2); r.program(); }
+        else if (c == 15) { w.cell[k][h].scale = (uint16_t) (rng() % 4096); r.program(); }
+        else if (c == 16) { r.st.routing.out[k] = (uint8_t) (1 + rng() % 6); r.program(); }
+        else if (c == 17) { r.st.routing.source[k] = (uint8_t) (rng() % 3); r.program(); }
+        else if (c == 18) { edit::setGroup (w, k, h, (int) (rng() % 3), false); r.program(); }
+        else if (c == 19) r.eng.requestReset();
+        else if (c == 20) { w.hold = (uint8_t) (rng() % 2); edit::setOctave (w, k, h, (int) (rng() % 7) - 3, false); edit::setTrsp (w, k, h, (int) (rng() % 4), false); r.program(); }
+        else if (c == 21) r.set.transpose = (int) (rng() % 49) - 24;
+        else if (c == 22 && r.eng.scaleEdited()) { r.eng.takeScaleEdits (w); r.program(); }
+        // the cycle: the playhead goes round at the cycle's end, as Logic does
+        if (r.tr.playing && r.tr.looping && r.tr.loopEnd > r.tr.loopStart && r.tr.ppq >= r.tr.loopEnd)
+            r.tr.ppq = r.tr.loopStart + std::fmod (r.tr.ppq - r.tr.loopEnd, r.tr.loopEnd - r.tr.loopStart);
+        const bool bypass = rng() % 30 == 0;
+        auto o = r.block (ev, n, bypass);
+        inst.feed (o);
+        for (auto& m : o) if ((m.status & 0xF0) == 0xE0) bend[m.status & 15] = m.d1 | (m.d2 << 7);
+    }
+    std::vector<InEvent> ev;
+    for (auto& hk : held) ev.push_back (off (hk.first, hk.second));
+    inst.feed (r.block (ev));
+    r.tr.playing = true; r.tr.havePpq = true; inst.feed (r.block ({}));
+    r.tr.playing = false;
+    auto last = r.block ({});
+    inst.feed (last);
+    for (auto& m : r.all) (void) m;
+    for (auto& m : last) if ((m.status & 0xF0) == 0xE0) bend[m.status & 15] = m.d1 | (m.d2 << 7);
+    bool centred = true; for (int m = 0; m < 16; ++m) centred = centred && r.eng.lastBend (m) == 8192;
+    CHECK (r.eng.soundingCount() == 0 && inst.sounding() == 0, "milestone 2 fuzz %u: nothing left sounding (%d, %d)", seed, r.eng.soundingCount(), inst.sounding());
+    CHECK (centred, "milestone 2 fuzz %u: every pitch bend back in the centre after stop", seed);
+    std::printf ("milestone 2 stuck-note fuzz (seed %u): %ld blocks, %ld random events (arpeggiators, MIDI modes, interactions, "
+                 "slot loads, microtuning, cycle), nothing left sounding, %d stray note-offs passed on\n", seed, blocks, events, inst.strayOffs);
+}
+
+static void testM2Balance()
+{
+    // engine notes stay matched one to one with everything of milestone 2 on
+    std::mt19937 rng (77);
+    Rig r;
+    for (int k = 0; k < 4; ++k) { r.st.work.arp[k] = k % 2 == 0; r.set.clock[k] = k; }
+    r.st.work.midiMode[3] = kMidiNotesQuantize;
+    r.program();
+    r.tr.playing = true; r.tr.havePpq = true;
+    int cnt[16][128] {}; bool bad = false;
+    std::vector<std::pair<int,int>> held;
+    for (int b = 0; b < 40000; ++b)
+    {
+        std::vector<InEvent> ev;
+        if (rng() % 2) { int ch = 1 + (int) (rng() % 4), nt = 40 + (int) (rng() % 40); ev.push_back (on (ch, nt, 90, 0)); held.push_back ({ ch, nt }); }
+        else if (! held.empty()) { auto hk = held.back(); held.pop_back(); ev.push_back (off (hk.first, hk.second, 0)); }
+        if (rng() % 60 == 0) { edit::loadSlot (r.st, (int) (rng() % 10)); r.st.work.arp[rng() % 4] = true; r.program(); }
+        if (rng() % 50 == 0) r.set.harmony = (int) (rng() % 8);
+        auto o = r.block (ev, 1 + (int) (rng() % 600));
+        for (auto& m : o)
+        {
+            if (m.passed) continue;
+            const int t = m.status & 0xF0, ch = m.status & 15;
+            if (t == 0x90) { if (cnt[ch][m.d1]++ != 0) bad = true; }
+            else if (t == 0x80) { if (cnt[ch][m.d1]-- != 1) bad = true; }
+        }
+    }
+    CHECK (! bad, "milestone 2: never two engine note-ons without an off, never an off without an on");
+}
+
 int main()
 {
     std::setvbuf (stdout, nullptr, _IONBF, 0);
@@ -864,6 +1412,17 @@ int main()
     testLimiter();
     testBlockSizesAndRates();
     testEngineBalance();
+    testFactory();
+    testEditM2();
+    testArpNotesClock();
+    testArpTempo();
+    testArpCycle();
+    testMicrotuning();
+    testInteractions();
+    testMidiModes();
+    testM2Balance();
+    fuzzM2 (4, 200000);
+    fuzzM2 (5, 200000);
     fuzz (1, 300000);
     fuzz (2, 300000);
     fuzz (3, 300000);

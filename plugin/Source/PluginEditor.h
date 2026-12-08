@@ -2,8 +2,7 @@
 // Laid out at 980 x 800 units and scaled to the window by the Zoom menu (75 to 200 %).
 //
 // Drawing is split in two so the panel stays light to draw:
-//   - the fixed artwork (frames, titles, labels, knob arcs, flow lines, the milestone 2 sections shown dimmed) is a child
-//     component drawn once into a stored picture (again only when the window opens or the zoom changes);
+//   - the fixed artwork (frames, titles, labels, knob arcs, flow lines) is a child component drawn once into a stored picture (again only when the window opens or the zoom changes);
 //   - 30 times a second only the areas whose content changed are redrawn (lamps, notes, the keyboard, the chosen
 //     settings). Nothing is drawn while the window is closed (the panel only exists while it is open).
 //
@@ -30,7 +29,10 @@ public:
     enum Kind
     {
         kSelect, kInputMenu, kOutOn, kOutMenu, kEditHarmony, kFollow, kHarmonySrc, kTransposeSrc, kPiano, kAllHarm,
-        kRoot, kOctave, kTrig, kGate, kTrsp, kGroup, kShare, kHold, kControl, kCcRange
+        kRoot, kOctave, kTrig, kGate, kTrsp, kGroup, kShare, kHold, kControl, kCcRange,
+        // milestone 2
+        kArpOn, kArpMode, kSpread, kClock, kMicroNote, kMicroClear, kMidiMode, kInter, kBendRange, kSeed,
+        kSlotCell, kSlotLoad, kSlotSave, kCopy, kPaste, kFactory
     };
     struct Hit { juce::Rectangle<float> r; Kind kind; int a; const char* name; };
     std::vector<Hit> hits() const;
@@ -46,10 +48,14 @@ public:
     static juce::Array<juce::Rectangle<int>> liveAreas();
     // ... and every area that can change at all (also redrawn when the harmony, the transpose or a setting changes).
     static juce::Array<juce::Rectangle<int>> changeAreas();
+    // What a change of harmony or settings actually redraws: one rectangle around all of them (one simple clip draws
+    // much faster than twelve separate pieces).
+    static juce::Rectangle<int> changeBounds();
     juce::Component& getBackdrop() { return backdrop; }
     juce::ComboBox& getZoomMenu() { return zoomMenu; }
     juce::Slider& getHarmonyKnob() { return *harmonyKnob; }
     juce::Slider& getTransposeKnob() { return *transposeKnob; }
+    juce::Slider& getCentsKnob() { return centsKnob; }
     static juce::String headerRightText();
     // Every text drawn, with its box (panel units), recorded while recording is on (the check paints once with it on).
     struct Drawn { juce::String text; juce::Rectangle<float> box; float room; bool fixed; };
@@ -73,6 +79,9 @@ private:
     Backdrop backdrop { *this };
     std::unique_ptr<VtKnob> harmonyKnob, transposeKnob;
     juce::ComboBox zoomMenu;
+    juce::Slider centsKnob { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox };   // not a Logic control
+    bool settingKnob = false;
+    vates::Cell clip[vates::kChannels]; bool haveClip = false;   // Copy / Paste of a harmony
 
     // What is shown (refreshed by the timer)
     vates::State st;
@@ -80,10 +89,12 @@ private:
     VtDisplay::Snapshot snap;
     VatesAudioProcessor::ViewState shownView;
     bool on[4] { true, true, true, true };
-    int lastHarmonyParam = -1, lastTransposeParam = -100;
+    int lastHarmonyParam = -1, lastTransposeParam = -100, lastClock[4] { -1, -1, -1, -1 };
     VtDisplay::Snapshot shownSnap;
 
     int editHarmony() const;
+    int slotTarget() const;
+    void editCents (int cents);
     void timerCallback() override;
     void paintBackdrop (juce::Graphics&);
     void showMenu (const Hit&);

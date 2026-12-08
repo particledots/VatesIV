@@ -67,6 +67,90 @@ void setMicro (Slot& s, int ch, int h, int pc, int cents, bool all)
     apply (s, ch, h, all, kFieldAll, [=] (Cell& c, int) { c.micro[pc] = (int8_t) cents; });
 }
 
+void clearMicro (Slot& s, int ch, int h, bool all)
+{
+    apply (s, ch, h, all, kFieldAll, [] (Cell& c, int) { for (auto& m : c.micro) m = 0; });
+}
+
+void setArp (Slot& s, int ch, bool on) { if (ch >= 0 && ch < kChannels) s.arp[ch] = on; }
+
+void setMidiMode (Slot& s, int ch, int mode)
+{
+    if (ch < 0 || ch >= kChannels) return;
+    mode = clampi (mode, 0, 3);
+    if (s.midiMode[ch] == mode) return;
+    s.midiMode[ch] = (uint8_t) mode;
+    bool anyInter = false;
+    for (int k = 1; k < kChannels; ++k) anyInter = anyInter || s.interaction[k] != kInterNone;
+    if (anyInter)
+        for (auto& i : s.interaction) i = kInterNone;
+}
+
+void setInteraction (Slot& s, int ch, int v)
+{
+    if (ch < 1 || ch >= kChannels) return;
+    v = clampi (v, 0, 2);
+    bool anyMidi = false;
+    for (int k = 0; k < kChannels; ++k) anyMidi = anyMidi || s.midiMode[k] != kMidiOff;
+    if (! anyMidi) { s.interaction[ch] = (uint8_t) v; return; }
+    if (v == kInterNone) { for (auto& i : s.interaction) i = kInterNone; return; }
+    uint8_t m = s.midiMode[ch];                     // this channel's MIDI mode, or else the first one in use
+    for (int k = 0; k < kChannels && m == kMidiOff; ++k) m = s.midiMode[k];
+    for (auto& x : s.midiMode) x = m;
+    s.interaction[0] = kInterNone;
+    for (int k = 1; k < kChannels; ++k) s.interaction[k] = (uint8_t) v;
+}
+
+void pasteHarmony (Slot& s, int h, const Cell (&from)[kChannels], bool all)
+{
+    if (h < 0 || h >= kHarmonies) return;
+    Cell src[kChannels];
+    for (int k = 0; k < kChannels; ++k) src[k] = from[k];
+    for (int hh = (all ? 0 : h); hh <= (all ? kHarmonies - 1 : h); ++hh)
+        for (int k = 0; k < kChannels; ++k) s.cell[k][hh] = src[k];
+}
+
+void loadSlot (State& st, int i)
+{
+    if (i < 0 || i >= kSlots) return;
+    st.work = st.slots[i];
+    st.current = (uint8_t) i;
+}
+
+void saveSlot (State& st, int i)
+{
+    if (i < 0 || i >= kSlots) return;
+    st.slots[i] = st.work;
+    st.current = (uint8_t) i;
+}
+
+void factoryReset (State& st)
+{
+    for (int i = 0; i < kSlots; ++i) st.slots[i] = factorySlot (i);
+}
+
+bool matchesSlot (const State& st, int i)
+{
+    if (i < 0 || i >= kSlots) return false;
+    return sameSlot (st.work, st.slots[i]);
+}
+
+bool sameSlot (const Slot& a, const Slot& b)
+{
+    for (int k = 0; k < kChannels; ++k)
+    {
+        if (a.arp[k] != b.arp[k] || a.interaction[k] != b.interaction[k] || a.midiMode[k] != b.midiMode[k]) return false;
+        for (int h = 0; h < kHarmonies; ++h)
+        {
+            const Cell& x = a.cell[k][h]; const Cell& y = b.cell[k][h];
+            if (x.scale != y.scale || x.root != y.root || x.octave != y.octave || x.trig != y.trig || x.gate != y.gate
+                || x.trsp != y.trsp || x.group != y.group || x.arpMode != y.arpMode || x.arpSpread != y.arpSpread) return false;
+            for (int m = 0; m < 12; ++m) if (x.micro[m] != y.micro[m]) return false;
+        }
+    }
+    return a.share == b.share && a.hold == b.hold;
+}
+
 void setGroup (Slot& s, int ch, int h, int g, bool all)
 {
     if (! ok (ch, h)) return;

@@ -3,6 +3,7 @@
 
 add_library(vates_engine STATIC
     src/State.cpp
+    src/Factory.cpp
     src/Edit.cpp
     src/Engine.cpp
 )

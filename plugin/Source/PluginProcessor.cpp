@@ -5,7 +5,7 @@
 bool VtDisplay::Snapshot::operator== (const Snapshot& o) const
 {
     for (int k = 0; k < 4; ++k)
-        if (outPitch[k] != o.outPitch[k] || outCh[k] != o.outCh[k] || inActive[k] != o.inActive[k] || gate[k] != o.gate[k]) return false;
+        if (outPitch[k] != o.outPitch[k] || outCh[k] != o.outCh[k] || outCents[k] != o.outCents[k] || inActive[k] != o.inActive[k] || gate[k] != o.gate[k]) return false;
     return harmony == o.harmony && harmonyFrom == o.harmonyFrom && transpose == o.transpose;
 }
 
@@ -15,7 +15,7 @@ bool VtDisplay::read (Snapshot& s) const
     if (a & 1u) return false;
     for (int k = 0; k < 4; ++k)
     {
-        s.outPitch[k] = outPitch[k].load(); s.outCh[k] = outCh[k].load();
+        s.outPitch[k] = outPitch[k].load(); s.outCh[k] = outCh[k].load(); s.outCents[k] = outCents[k].load();
         s.inActive[k] = inActive[k].load(); s.gate[k] = gate[k].load();
     }
     s.harmony = harmony.load(); s.harmonyFrom = harmonyFrom.load(); s.transpose = transpose.load();
@@ -93,6 +93,19 @@ void VatesAudioProcessor::process (juce::MidiBuffer& midi, int numSamples, bool 
         engineVersion = 0;
     }
 
+    const auto settings = VtParams::read (apvts);
+
+    // The Slot control (automation, or a change in Logic's own controls) loads that slot. Never waits: if the panel is
+    // writing just now, the next block does it. A project being loaded never loads a slot (slotSeen = -2).
+    const int seen = slotSeen.load();
+    if (seen != -2 && settings.slot != seen && stateLock.tryEnter())
+    {
+        vates::edit::loadSlot (state, settings.slot);
+        slotSeen = settings.slot;
+        ++stateVersion;
+        stateLock.exit();
+    }
+
     // New settings from the panel (never waits: if the panel is writing just now, the next block takes them)
     const uint32_t v = stateVersion.load();
     if (v != engineVersion && stateLock.tryEnter())
@@ -137,8 +150,18 @@ void VatesAudioProcessor::process (juce::MidiBuffer& midi, int numSamples, bool 
 
     BufferSink sink (out, last);
     sink.passFn = [this] (int i) { const auto& r = raws[(size_t) i]; out.addEvent (r.data, r.size, r.pos); };
-    engine.process (VtParams::read (apvts), tr, events.data(), (int) events.size(), numSamples, bypassed, sink);
+    engine.process (settings, tr, events.data(), (int) events.size(), numSamples, bypassed, sink);
     midi.swapWith (out);
+
+    // Scales played in on MIDI (MIDI mode Scale) go into the saved state (and so to the panel).
+    if (engine.scaleEdited() && stateLock.tryEnter())
+    {
+        engine.takeScaleEdits (state.work);
+        const bool current = engineVersion == stateVersion.load();
+        const uint32_t nv = ++stateVersion;
+        if (current) engineVersion = nv;          // the engine already plays these scales
+        stateLock.exit();
+    }
     publish();
 }
 
@@ -148,7 +171,7 @@ void VatesAudioProcessor::publish()
     display.seq.fetch_add (1, std::memory_order_acq_rel);
     for (int k = 0; k < 4; ++k)
     {
-        display.outPitch[k] = v.outPitch[k]; display.outCh[k] = v.outChannel[k];
+        display.outPitch[k] = v.outPitch[k]; display.outCh[k] = v.outChannel[k]; display.outCents[k] = v.outCents[k];
         display.inActive[k] = v.inActive[k]; display.gate[k] = v.gate[k];
     }
     display.harmony = v.harmony; display.harmonyFrom = v.harmonyFrom; display.transpose = v.transpose;
@@ -184,6 +207,8 @@ void VatesAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
         v->setAttribute ("follow", view.follow ? 1 : 0);
         v->setAttribute ("allHarmonies", view.allHarmonies ? 1 : 0);
         v->setAttribute ("zoom", view.zoom);
+        v->setAttribute ("microNote", view.microNote);
+        v->setAttribute ("slotTarget", view.slotTarget);
         copyXmlToBinary (*xml, destData);
     }
 }
@@ -192,6 +217,7 @@ void VatesAudioProcessor::setStateInformation (const void* data, int sizeInBytes
 {
     auto xml = getXmlFromBinary (data, sizeInBytes);
     if (xml == nullptr || ! xml->hasTagName (apvts.state.getType())) return;
+    slotSeen = -2;                        // loading a project restores what played; it never loads a slot
     if (auto* v = xml->getChildByName ("VatesState"))
     {
         vates::State st;
@@ -202,9 +228,34 @@ void VatesAudioProcessor::setStateInformation (const void* data, int sizeInBytes
         view.follow = v->getIntAttribute ("follow", 1) != 0;
         view.allHarmonies = v->getIntAttribute ("allHarmonies", 0) != 0;
         view.zoom = juce::jlimit (0, kNumZooms - 1, v->getIntAttribute ("zoom", kDefaultZoom));
+        view.microNote = juce::jlimit (0, 11, v->getIntAttribute ("microNote", 0));
+        view.slotTarget = juce::jlimit (-1, vates::kSlots - 1, v->getIntAttribute ("slotTarget", -1));
         xml->removeChildElement (v, true);
     }
     apvts.replaceState (juce::ValueTree::fromXml (*xml));
+    slotSeen = VtParams::read (apvts).slot;
+}
+
+void VatesAudioProcessor::setSlotParam (int i)
+{
+    // The control first: if the audio thread loads slot i in between, that is the same slot (no harm either way).
+    if (auto* p = apvts.getParameter (VtParams::slot))
+        p->setValueNotifyingHost (p->convertTo0to1 ((float) (i + 1)));
+    slotSeen = i;
+}
+
+void VatesAudioProcessor::loadSlot (int i)
+{
+    i = juce::jlimit (0, vates::kSlots - 1, i);
+    editState ([i] (vates::State& s) { vates::edit::loadSlot (s, i); });
+    setSlotParam (i);
+}
+
+void VatesAudioProcessor::saveSlot (int i)
+{
+    i = juce::jlimit (0, vates::kSlots - 1, i);
+    editState ([i] (vates::State& s) { vates::edit::saveSlot (s, i); });
+    setSlotParam (i);
 }
 
 juce::AudioProcessorEditor* VatesAudioProcessor::createEditor() { return new VatesAudioProcessorEditor (*this); }
