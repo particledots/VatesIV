@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.1 — microtuning fix (Logic retest pending)
+
+- Logic test of 0.2.0 (Bryn, Intel Mac, Logic 10.7.8): steps 1, 2, 3, 5, 6 and 7 worked. Step 4 failed: channel 3's E at
+  +50 cents made no audible difference on Retro Synth with MIDI Mono Mode on. The second half of that step was wrong
+  (with Mono Mode off, Retro Synth uses its own PB Range, so a 48-range bend of 50 cents is about 2 cents).
+- A tuned note now sends its pitch bend every time. 0.2.0 skipped a bend equal to the last one sent, so an instrument
+  whose settings had changed in between never got it again.
+- README: the microtuning setup corrected (which bend range the instrument uses with Mono Mode on and off).
+- Checks: the Logic test's clicks through the panel; pitch bend read from the built Audio Unit's MIDI output.
+
 ## 0.2.0 — milestone 2 (built 2026-12-07; Logic test pending)
 
 - Arpeggiators per channel: Up, Down, Pendulum, Spiral, Random; Spread 1 to 4 octaves; Clock In notes or 1/1 to 1/32T

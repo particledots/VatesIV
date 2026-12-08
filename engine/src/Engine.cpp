@@ -218,7 +218,11 @@ void Engine::noteOut (int k, int pitch, int midiCh, int vel, int cents, int t, S
 {
     if (kBendRanges[routing_.bendRange] > 0)       // the bend first, so the note starts in tune
     {
-        sendBend (midiCh, bendValue (cents), t, out);
+        const int v = bendValue (cents);
+        // A tuned note sends its bend every time, even if unchanged: an instrument whose settings were changed
+        // (or that was reset) since the last one has forgotten it.
+        if (v != 8192) lastBend_[midiCh] = -1;
+        sendBend (midiCh, v, t, out);
         bendOwner_[midiCh] = k;
     }
     if (count_[midiCh][pitch]++ == 0) out.send (t, 0x90 | midiCh, pitch, clampi (vel, 1, 127));

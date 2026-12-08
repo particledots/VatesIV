@@ -140,6 +140,20 @@ jobs:
             exit 1
           fi
 
+      # Load the built AU as a host does and check that microtuning's pitch bend really comes out of its MIDI output.
+      - name: Pitch bend out of the Audio Unit
+        run: |
+          set +e
+          ( clang++ -std=c++17 check/au_bend.cpp -framework AudioToolbox -framework CoreMIDI -framework CoreFoundation -o au_bend \
+            && ./au_bend ) > au-bend.log 2>&1
+          code=$?
+          cat au-bend.log
+          if [ $code -ne 0 ]; then
+            grep -E "error|FAIL|MIDI out" au-bend.log | head -10 | while IFS= read -r line; do echo "::error::AU-BEND: $line"; done
+            exit 1
+          fi
+          grep -E "MIDI out|OK" au-bend.log | while IFS= read -r line; do echo "::notice::AU-BEND: $line"; done
+
       # pluginval (Tracktion's open-source plugin validator) checks the AU and the VST3 the way hosts use them: loading,
       # parameters, saving and restoring state, different buffer sizes and sample rates. A failure turns the build red
       # (the package is still made, so the logs can be read). Its verdict is also written as annotations.

@@ -516,7 +516,7 @@ static void fuzz (unsigned seed, bool withBypass, double sr)
     }
     CHECK (inst.centred(), "fuzz %u: every pitch bend back in the centre at the end", seed);
     CHECK (made <= budget + arpBudget, "fuzz %u: MIDI traffic within 8 note messages per input event or change, plus 2 per channel per arpeggiator step (%ld of %ld)", seed, made, budget + arpBudget);
-    CHECK (bends <= budget, "fuzz %u: pitch bends within 8 per input event or change (%ld of %ld)", seed, bends, budget);
+    CHECK (bends <= budget + arpBudget / 2, "fuzz %u: pitch bends within 8 per input event or change, plus 1 per channel per arpeggiator step (%ld of %ld)", seed, bends, budget + arpBudget / 2);
     std::printf ("plugin stuck-note fuzz (seed %u, %.1f kHz%s): %ld blocks of 0 to 8192 samples, %ld events, %ld note messages and %ld pitch bends made, nothing left sounding\n",
                  seed, sr / 1000.0, withBypass ? ", with bypass" : "", blocks, events, made, bends);
 }
@@ -558,6 +558,8 @@ static void testTime()
 }
 
 // ------------------------------------------------------------------------------------------------ 6b. milestone 2 through the plugin
+
+static std::unique_ptr<juce::AudioProcessorEditor> openPanel (Proc& proc, int zoom);
 
 static void testMilestone2()
 {
@@ -622,6 +624,38 @@ static void testMilestone2()
         Instrument inst; inst.feed (o);
         p.reset(); inst.feed (run (p, {}, 64));
         CHECK (inst.centred() && inst.sounding() == 0, "reset: the note ends and the bend goes back to the centre");
+    }
+    // The Logic test of microtuning, through the real panel from the first-load state: row 3, E, Cents +50, hold C3.
+    {
+        Proc p; prepare (p);
+        auto editor = openPanel (p, Proc::kDefaultZoom);
+        auto& panel = static_cast<VatesAudioProcessorEditor*> (editor.get())->getPanel();
+        const auto hs = panel.hits();
+        auto click = [&] (VatesPanel::Kind k, int a) { for (auto& h : hs) if (h.kind == k && h.a == a) { const auto c = h.r.getCentre(); panel.click (c.x, c.y); return; } };
+        click (VatesPanel::kSelect, 2);
+        click (VatesPanel::kMicroNote, 4);
+        panel.getCentsKnob().setValue (50.0, juce::sendNotificationSync);
+        CHECK (p.getStateCopy().routing.bendRange == 4, "first load: Bend Range 48");
+        auto bendsOf = [] (const std::vector<Out>& o) {
+            std::vector<std::pair<int, int>> v;
+            for (auto& x : o) if (x.m.isPitchWheel()) v.push_back ({ x.m.getChannel(), x.m.getPitchWheelValue() });
+            return v;
+        };
+        const std::vector<std::pair<int, int>> at48 { { 3, 8277 } }, at2 { { 3, 10240 } }, at0 { { 3, 8192 } };
+        const auto o = run (p, one (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100)), 512);
+        bool before = false;
+        for (size_t i = 0; i + 1 < o.size(); ++i)
+            if (o[i].m.isPitchWheel() && o[i + 1].m.isNoteOn() && o[i + 1].m.getChannel() == 3 && o[i + 1].m.getNoteNumber() == 64) before = true;
+        CHECK (bendsOf (o) == at48 && before, "row 3, E, +50, hold C3: one pitch bend (8277), on MIDI channel 3, just before E3");
+        // Bend Range 2 while the chord sounds, then the knob to 0 and back
+        for (auto& h : hs) if (h.kind == VatesPanel::kBendRange) panel.applyMenu (VatesPanel::kBendRange, 0, 2);
+        CHECK (bendsOf (run (p, {}, 512)) == at2, "Bend Range 2 while sounding: 10240 on channel 3");
+        panel.getCentsKnob().setValue (0.0, juce::sendNotificationSync);
+        CHECK (bendsOf (run (p, {}, 512)) == at0, "Cents to 0 while sounding: back to the centre");
+        panel.getCentsKnob().setValue (50.0, juce::sendNotificationSync);
+        CHECK (bendsOf (run (p, {}, 512)) == at2, "Cents to +50 while sounding: 10240 again");
+        run (p, one (juce::MidiMessage::noteOff (1, 60)), 512);
+        CHECK (bendsOf (run (p, one (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100)), 512)) == at2, "the key pressed again: the bend is sent again");
     }
 }
 

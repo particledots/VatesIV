@@ -1149,6 +1149,21 @@ static void testMicrotuning()
     auto e = r.block ({}, 64);
     bool centred = false; for (auto& m : e) centred = centred || ((m.status & 0xF0) == 0xE0 && m.d1 == 0 && m.d2 == 64);
     CHECK (centred && r.eng.lastBend (0) == 8192 && r.eng.soundingCount() == 0, "stop: notes end and the pitch bend goes back to the centre");
+    // every tuned note-on carries its bend, also when the value has not changed (the instrument may have forgotten it)
+    {
+        Rig s = soloRig (0xAB5); s.st.work.cell[0][0].micro[4] = 50; s.program();
+        int bends = 0;
+        for (int i = 0; i < 3; ++i)
+        {
+            for (auto& m : s.block ({ on (1, 64) }, 512)) bends += ! m.passed && (m.status & 0xF0) == 0xE0 ? 1 : 0;
+            for (auto& m : s.block ({ off (1, 64) }, 512)) bends += ! m.passed && (m.status & 0xF0) == 0xE0 ? 1 : 0;
+        }
+        CHECK (bends == 3, "three presses of a tuned note send three pitch bends (%d)", bends);
+        s.block ({ on (1, 64) }, 512);
+        int held = 0;
+        for (int i = 0; i < 20; ++i) for (auto& m : s.block ({}, 512)) held += (m.status & 0xF0) == 0xE0 ? 1 : 0;
+        CHECK (held == 0, "a held tuned note sends nothing more (%d)", held);
+    }
     // Bend Range Off: no pitch bend at all
     Rig f = soloRig (0xAB5); f.st.routing.bendRange = 0; f.st.work.cell[0][0].micro[4] = 40; f.program();
     auto g = f.block ({ on (1, 64) }, 64);

@@ -31,8 +31,8 @@
 //   - Arpeggiators: the heard scale from the input's octave over Spread octaves; a step per incoming note, or on the
 //     song-position grid of the channel's Clock (posAt: one cycle back after the cycle's turn). The step's note is kept
 //     until the next step. Random: splitmix of seed, channel and song position (or step number when stopped).
-//   - Microtuning: pitch bend before the note on its MIDI channel (the newest note's channel owner), back to the centre
-//     whenever everything ends or the channel is no longer used.
+//   - Microtuning: pitch bend before the note on its MIDI channel (the newest note's channel owner), sent again before
+//     every tuned note (0.2.1), back to the centre whenever everything ends or the channel is no longer used.
 
 #pragma once
 #include "vates/Types.h"

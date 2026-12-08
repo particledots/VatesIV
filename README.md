@@ -5,7 +5,7 @@ Shakmat Bard Quartet and its Bard Quartet Expand. It is not a copy, contains no 
 affiliated with Shakmat. No Shakmat source code is published; the manuals and the Expand's MIDI implementation guide were
 used only to understand what the controls do. By particledots.
 
-Status: **milestone 2 of 2 (version 0.2.0) is built; waiting for the Logic test on the Intel Mac.**
+Status: **milestone 2 of 2: version 0.2.1 is built; waiting for the microtuning retest on the Intel Mac.**
 Milestone 1 (0.1.0) is finished: tested in Logic on both Macs and working.
 
 ## Using it
@@ -100,19 +100,25 @@ too (spread over the whole range).
 ### Microtuning and Logic's instruments
 
 Each of the 12 notes can be detuned by up to 50 cents, per channel and harmony. Vates IV sends it as pitch bend on the
-channel's MIDI channel, just before the note (and again at once if you turn the knob while it sounds). When a channel
-stops using a MIDI channel, at stop, bypass, reset and All Notes Off, the bend goes back to the centre. No pitch bend is
-sent while nothing is tuned.
+channel's MIDI channel, just before every tuned note (and again at once if you turn the knob while it sounds). When a
+channel stops using a MIDI channel, at stop, bypass, reset and All Notes Off, the bend goes back to the centre. No pitch
+bend is sent while nothing is tuned.
 
-- **Instruments that take a pitch bend per MIDI channel** (Logic 10.7.8 and 11.2.2 alike): **Alchemy, ES2, EFM1,
-  Retro Synth, Sculpture and Sampler**, with **MIDI Mono Mode** set to *On (Common Base Channel 16)* and **Mono Mode
-  Pitch Range** (Pitch Bend Range) set to **48**, the same as Vates IV's Bend Range. They are in the instrument's extended
-  parameters (the small triangle at the bottom left, or the More / Details menu). Then each of the four voices is tuned
-  on its own.
-- **Any other instrument** (or MIDI Mono Mode off): pitch bend moves every note of the instrument at once, so the four
-  voices take the tuning of the newest note, and the others are out by the difference. Either use the four-instrument
-  setup below (each instrument then plays one channel, so its bend is its own), or set Bend Range to Off.
-- An instrument with a different pitch bend range: set Bend Range to that range (2, 12, 24, 48 or 96).
+**Bend Range in Vates IV must equal the pitch bend range the instrument is using.** Logic's instruments have two:
+
+- **MIDI Mono Mode on** uses **Mono Mode Pitch Range** (extended parameters: the small triangle at the bottom left of the
+  instrument). Set it to 48 and leave Vates IV at 48.
+- **MIDI Mono Mode off** uses the instrument's ordinary pitch bend range (Retro Synth: **PB Range**, under its Settings
+  label), not the Mono Mode one. Set both that and Vates IV's Bend Range to the same number, for example 2. If they
+  differ the tuning comes out the wrong size: 48 in Vates IV against 2 in the instrument turns 50 cents into about 2.
+
+What you hear:
+
+- **Each voice tuned on its own:** **Alchemy, ES2, EFM1, Retro Synth, Sculpture or Sampler** (Logic 10.7.8 and 11.2.2)
+  with MIDI Mono Mode set to *On (Common Base Channel 16)* and both ranges at 48.
+- **Any other instrument, or MIDI Mono Mode off:** a pitch bend moves every note of the instrument at once, so the last
+  bend sent tunes all four voices. Either use the four-instrument setup below (each instrument then plays one channel, so
+  its bend is its own), or set Bend Range to Off.
 
 ### MIDI modes (the Expand's)
 
@@ -246,7 +252,8 @@ Milestone 1 (0.1.0), tested by Bryn on 2026-12-07 on the M4 Mac mini (Logic Pro 
 - Time: under 200 microseconds per 512-sample block in the busiest case (checked on every push; measured about 3 to 6,
   under 0.1 % of the block), including four 1/32T random arpeggiators with microtuning at 300 BPM.
 - MIDI traffic: at most 8 note messages per incoming event or change, plus 2 per channel per arpeggiator step; at most
-  one new note per channel every 2 ms; pitch bend only when the tuning of a channel's note changes (checked).
+  one new note per channel every 2 ms; pitch bend once before each tuned note and when the tuning of a sounding note
+  changes (checked).
 
 ## Decisions (approved with the plan on 2026-12-07)
 
@@ -339,7 +346,7 @@ button-combination menus and blink codes (the panel shows everything).
   it says, the new sections included; the fixed artwork is a stored picture; the live update is much lighter than drawing the whole panel). The run
   also uploads pictures of the panel.
 - **macOS build**: universal binary (Apple Silicon + Intel), ad-hoc signing, Apple's `auval -v aumi Vat4 Pdot` (a hard
-  gate), pluginval at strictness 5 (AU and VST3; a failure turns the build red), and the package.
+  gate), the built Audio Unit loaded as a host does with its pitch bend read from its MIDI output (`check/au_bend.cpp`), pluginval at strictness 5 (AU and VST3; a failure turns the build red), and the package.
 
 ## Getting the plugin
 
